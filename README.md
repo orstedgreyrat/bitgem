@@ -6,7 +6,7 @@ Bitgem is in development. Only its test network runs, and test coins have no val
 
 - Whitepaper: [whitepaper/bitgem.pdf](whitepaper/bitgem.pdf)
 - Website: https://bitgem.org
-- Finished programs: https://github.com/orstedgreyrat/bitgem.org/releases
+- Finished programs: https://github.com/orstedgreyrat/bitgem/releases
 
 ## What is different from Bitcoin Core
 
