@@ -70,23 +70,23 @@ BOOST_AUTO_TEST_CASE(difficulty_follows_hashrate)
     const uint32_t limit{UintToArith256(chain.params.powLimit).GetCompact()};
     BOOST_CHECK_EQUAL(chain.Next(), limit); // block 1
 
-    // From the easiest difficulty to a network of 1 MH/s. The first window
+    // From the easiest difficulty to a network of 64 MH/s, about 15 hashes per second for each hash of the easiest block. The first window
     // (60 blocks) is fast, after about 300 blocks the time is right.
-    BOOST_CHECK_LT(chain.Mine(60, 1e6), 60.0);
+    BOOST_CHECK_LT(chain.Mine(60, 64e6), 60.0);
     BOOST_TEST_MESSAGE("the first 60 blocks took " << (chain.blocks.back().GetBlockTime() - chain.blocks.front().GetBlockTime()) / 60.0 << " minutes");
-    BOOST_CHECK_CLOSE(chain.Mine(240, 1e6), 300.0, 1.0);
+    BOOST_CHECK_CLOSE(chain.Mine(240, 64e6), 300.0, 1.0);
     BOOST_TEST_MESSAGE("300 blocks from the start took " << (chain.blocks.back().GetBlockTime() - chain.blocks.front().GetBlockTime()) / 3600.0 << " hours");
 
     // Ten times the miners join, then leave again.
-    BOOST_CHECK_CLOSE(chain.Mine(200, 1e7), 300.0, 1.0);
+    BOOST_CHECK_CLOSE(chain.Mine(200, 64e7), 300.0, 1.0);
     const int64_t left{chain.blocks.back().GetBlockTime()};
-    BOOST_CHECK_LT(chain.Mine(10, 1e6), 1800.0);
-    BOOST_CHECK_CLOSE(chain.Mine(190, 1e6), 300.0, 1.0);
+    BOOST_CHECK_LT(chain.Mine(10, 64e6), 1800.0);
+    BOOST_CHECK_CLOSE(chain.Mine(190, 64e6), 300.0, 1.0);
     BOOST_TEST_MESSAGE("200 blocks after 90% of the miners left took " << (chain.blocks.back().GetBlockTime() - left) / 3600.0 << " hours");
 
     // 99.9% of the miners leave: slow for days, but the chain recovers.
     const int64_t gone{chain.blocks.back().GetBlockTime()};
-    BOOST_CHECK_CLOSE(chain.Mine(400, 1e3), 300.0, 1.0);
+    BOOST_CHECK_CLOSE(chain.Mine(400, 64e3), 300.0, 1.0);
     BOOST_TEST_MESSAGE("400 blocks after 99.9% of the miners left took " << (chain.blocks.back().GetBlockTime() - gone) / 86400.0 << " days");
 
     // At the easiest difficulty it stays there, and gets no easier.

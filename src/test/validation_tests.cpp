@@ -78,7 +78,9 @@ BOOST_AUTO_TEST_CASE(network_identity_test)
         BOOST_CHECK_EQUAL(params->GenesisBlock().vtx.at(0)->GetValueOut(), 0);
         BOOST_CHECK(params->GenesisBlock().vtx.at(0)->vout.at(0).scriptPubKey.IsUnspendable());
         BOOST_CHECK(params->FixedSeeds().empty());
-        if (chain != ChainType::REGTEST) BOOST_CHECK(params->DNSSeeds().empty());
+        // Only the main network has a first node to ask, and it is one of Bitgem.
+        if (chain == ChainType::MAIN) BOOST_CHECK(params->DNSSeeds() == std::vector<std::string>{"main.bitgem.org."});
+        else if (chain != ChainType::REGTEST) BOOST_CHECK(params->DNSSeeds().empty());
     }
 }
 

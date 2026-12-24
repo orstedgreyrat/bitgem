@@ -64,9 +64,9 @@ static CBlock CreateGenesisBlock(const char* pszTimestamp, const CScript& genesi
  * This is a DEVELOPMENT genesis. Before the mainnet launch it must be replaced
  * by one that quotes a news headline of the launch day.
  */
-static CBlock CreateGenesisBlock(uint32_t nTime, uint32_t nNonce, uint32_t nBits, const uint256& randomx_hash)
+static constexpr const char* DEVELOPMENT_MESSAGE{"Bitgem development genesis 20/Dec/2026, not the launch block"};
+static CBlock CreateGenesisBlock(uint32_t nTime, uint32_t nNonce, uint32_t nBits, const uint256& randomx_hash, const char* pszTimestamp = DEVELOPMENT_MESSAGE)
 {
-    const char* pszTimestamp = "Bitgem development genesis 20/Dec/2026, not the launch block";
     CBlock genesis{CreateGenesisBlock(pszTimestamp, CScript() << OP_RETURN, nTime, nNonce, nBits, /*nVersion=*/1, /*genesisReward=*/0)};
     genesis.hashStateRoot = gemevm::EmptyStateRoot();
     genesis.hashRandomX = randomx_hash;
@@ -154,15 +154,17 @@ public:
         m_assumed_blockchain_size = 0;
         m_assumed_chain_state_size = 0;
 
-        genesis = CreateGenesisBlock(1797724800, 278618, 0x1f00ffff, uint256{"5552ef7b30e1bf87e109c326273509da14e4b5f621944c7470b6350df051d585"});
+        // MAIN GENESIS BEGIN: made on launch day by scripts/launch-genesis.js. The headline shows that it was not made earlier.
+        genesis = CreateGenesisBlock(1798119934, 2659984, 0x1e03ffff, uint256{"7a484e17a7902154aa3550ceaee81a51a96d6da51d9c1764c5cc407e0cc81c4d"}, "24/Dec/2026 US and China extend tariff truce by six months");
         consensus.hashGenesisBlock = genesis.GetHash();
-        // Not yet a valid proof of work: the real genesis of the main network is made on launch day.
-        assert(consensus.hashGenesisBlock == uint256{"b047998179ea56c54235a93771a347b68708768d6d269ccd05136228deeae15b"});
-        assert(genesis.hashMerkleRoot == uint256{"8ec6e53bfe63761c75afdd6612f8c19e7c48d4119a085d6ef79f17ae7876c597"});
+        assert(consensus.hashGenesisBlock == uint256{"6957f0db40decbad220b975a37ca72463851419321f70e66ce1a80e5d159da96"});
+        assert(genesis.hashMerkleRoot == uint256{"d81e08199f548c535ac0c50fafdd091dcabe8e75f1ed9ec812facfb8b15c80fe"});
+        // MAIN GENESIS END
 
-        // No DNS or fixed seeds until the public testnet. Never use Bitcoin seeds here.
+        // Never use Bitcoin seeds here.
         vFixedSeeds.clear();
         vSeeds.clear();
+        vSeeds.emplace_back("main.bitgem.org."); // the first public node; more, run by different people, belong here
 
         base58Prefixes[PUBKEY_ADDRESS] = std::vector<unsigned char>(1,0);
         base58Prefixes[SCRIPT_ADDRESS] = std::vector<unsigned char>(1,5);

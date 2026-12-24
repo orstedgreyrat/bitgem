@@ -33,7 +33,7 @@ class Vault(context: Context) {
         get() = p.getInt("nextChange", 0)
         set(v) = p.edit().putInt("nextChange", v).apply()
     var server: String
-        get() = p.getString("server", DEFAULT_SERVER)!!
+        get() = p.getString("server", null)?.takeUnless { it == Network.Test.server } ?: NET.server
         set(v) = p.edit().putString("server", v).apply()
     /** See [Finality]: 1 to 100 times the value. */
     var finalTimes: Int
@@ -74,8 +74,6 @@ class Vault(context: Context) {
 
     companion object {
         private const val ALIAS = "bitgem-wallet"
-        /** The explorer with --wallet-api on the test network's meeting point. */
-        const val DEFAULT_SERVER = "http://testnet.bitgem.org:34480"
-        var NET = Network.Test
+        var NET = Network.Default
     }
 }

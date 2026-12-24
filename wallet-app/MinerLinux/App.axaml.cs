@@ -14,8 +14,7 @@ namespace Bitgem.Miner;
 
 public partial class App : Application
 {
-    /// <summary>Changes to <see cref="Network.Main"/> on launch day, together with the wallet.</summary>
-    public static Network Net { get; private set; } = Network.Local;
+    public static Network Net { get; private set; } = Network.Default;
     public static MiningService Mining { get; private set; } = null!;
     public static ValidatorService Validator { get; private set; } = null!;
     /// <summary>This is Bitgem Miner VPS: everything runs on a VPS, and the app only shows and controls it. It comes with the engine for the VPS, the other one with the node for this computer.</summary>

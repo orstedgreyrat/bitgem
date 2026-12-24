@@ -101,6 +101,17 @@ public sealed class Vault : IDisposable
         return v;
     }
 
+    /// <summary>A new wallet file with the wallets of another one, which stays as it is. Same password. Nothing is made when that is wrong.</summary>
+    public static Vault Bring(string path, string from, string password)
+    {
+        Open(from, password).Dispose();
+        var v = Create(path, password);
+        if (v.CopyFrom(from, password)) return v;
+        v.Dispose();
+        File.Delete(path);
+        throw new WalletException("The wallets could not be copied. Try again.");
+    }
+
     public static Vault Open(string path, string password)
     {
         Header h;

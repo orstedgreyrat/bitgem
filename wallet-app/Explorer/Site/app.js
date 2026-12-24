@@ -41,8 +41,10 @@ const when = t => new Date(t * 1000).toLocaleString("en-GB", { year: "numeric", 
 const cut = (s, a = 8, b = 6) => s && s.length > a + b + 1 ? s.slice(0, a) + "…" + s.slice(-b) : s;
 const ratePill = r => `${rate(r)}<span class="unit">ors/vB</span>`;
 
+// The copy on bitgem.org names the server that answers; the explorer's own pages ask the server they came from.
+const SERVER = document.querySelector("meta[name=api]")?.content ?? "";
 async function api(path) {
-  const r = await fetch("/api/" + path, { cache: "no-store" });
+  const r = await fetch(SERVER + "/api/" + path, { cache: "no-store" });
   const body = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(body.error || "The explorer did not answer");
   return body;

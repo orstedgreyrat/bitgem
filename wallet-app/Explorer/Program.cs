@@ -17,7 +17,7 @@ Bitgem Explorer
 
   bitgem-explorer [options]
 
-  --network <n>       test (default for now), practice or main
+  --network <n>       main (default), test or practice
   --node-data <dir>   the data folder of the Bitgem node to read (default: the one of Bitgem Wallet, on Linux of Bitgem Miner)
   --programs <dir>    where bitgemd is, if the explorer must start the node itself
   --listen <ip:port>  where the pages are served (default 127.0.0.1:44480 practice, 34480 test, 24480 main)
@@ -39,7 +39,7 @@ string? siteFolder;
 bool walletApi = false;
 try
 {
-    net = (Value("--network") ?? "test") switch { "practice" or "local" or "regtest" => Network.Local, "test" => Network.Test, "main" => Network.Main, var n => throw new ArgumentException($"Unknown network: {n}") };
+    net = (Value("--network") ?? Network.Default.Chain) switch { "practice" or "local" or "regtest" => Network.Local, "test" => Network.Test, "main" => Network.Main, var n => throw new ArgumentException($"Unknown network: {n}") };
     var home = Environment.GetFolderPath(OperatingSystem.IsWindows() ? Environment.SpecialFolder.LocalApplicationData : Environment.SpecialFolder.UserProfile);
     data = Path.GetFullPath(Value("--node-data") ?? Path.Combine(home, OperatingSystem.IsWindows() ? "Bitgem Wallet" : ".bitgem-miner", net.Practice ? "practice" : net.Chain, "node"));
     var exe = OperatingSystem.IsWindows() ? ".exe" : "";

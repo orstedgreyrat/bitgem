@@ -225,7 +225,7 @@ private fun SettingsScreen(prefs: Prefs, back: () -> Unit) {
         Column(Modifier.padding(vertical = 10.dp)) {
             Text("Pay to this GEM address", fontWeight = FontWeight.Medium, style = small, modifier = Modifier.padding(bottom = 8.dp))
             Field(address, { address = it.trim(); if (GemAddress.valid(address)) prefs.address = address.lowercase() })
-            Text(if (address.isEmpty()) "Copy it from Receive in Bitgem Wallet" else if (good) "A GEM address of the test network" else "Not a GEM address of the test network (tgem1z…)", color = if (address.isEmpty() || good) Mute else Color(0xFFA3262F), style = small, modifier = Modifier.padding(top = 6.dp))
+            Text(if (address.isEmpty()) "Copy it from Receive in Bitgem Wallet" else if (good) (if (Prefs.LAUNCHED) "A GEM address" else "A GEM address of the test network") else "Not a GEM address of ${if (Prefs.LAUNCHED) "the Bitgem network" else "the test network"} (${Prefs.NET}1z…)", color = if (address.isEmpty() || good) Mute else Color(0xFFA3262F), style = small, modifier = Modifier.padding(top = 6.dp))
         }
         HorizontalDivider(color = Line)
         Column(Modifier.padding(vertical = 10.dp)) {

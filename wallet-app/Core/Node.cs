@@ -31,11 +31,9 @@ public sealed class Node(string program, string dataFolder, Network net) : IDisp
     public Func<string, string?, CancellationToken, object?[], Task<JsonElement>>? Far { get; set; }
     public bool Own => _process is { HasExited: false };
 
-    /// <summary>Nodes to connect to (host or host:port), as -addnode. Bitgem has no seed nodes yet, so on the test network
-    /// somebody has to name one. They can also be written in bitgem.conf in the data folder, as in Bitcoin.</summary>
+    /// <summary>More nodes to connect to (host or host:port), as -addnode, besides the meeting point of the network.
+    /// They can also be written in bitgem.conf in the data folder, as in Bitcoin.</summary>
     public List<string> AddNodes { get; set; } = [];
-    /// <summary>The public test node. Its name follows the test computer when that gets a new address.</summary>
-    public const string TestNode = "testnet.bitgem.org";
     /// <summary>Accept connections from other computers (port 34444 test, 24444 main). Null: as bitgem.conf says, else no.</summary>
     public bool? Listen { get; set; }
     /// <summary>Keep every block (explorers). Otherwise the node keeps about one year of blocks and the monthly balance lists (-keepyear).</summary>
@@ -66,8 +64,8 @@ public sealed class Node(string program, string dataFolder, Network net) : IDisp
         if (net.Practice || Listen == false || Listen is null && !ConfigSays("listen")) info.ArgumentList.Add("-listen=0");
         else if (Listen == true) info.ArgumentList.Add("-listen=1");
         if (!net.Practice) foreach (var n in AddNodes) info.ArgumentList.Add("-addnode=" + n.Trim());
-        // The node has no seeds yet, so a fresh download would find nobody. On the test network it always asks the public test node.
-        if (net.Hrp == Network.Test.Hrp && !AddNodes.Any(n => n.Trim().StartsWith(TestNode, StringComparison.OrdinalIgnoreCase))) info.ArgumentList.Add("-addnode=" + TestNode);
+        // A fresh download knows nobody, so it always asks the public node of its network too.
+        if (net.MeetingPoint is { } first && !AddNodes.Any(n => n.Trim().StartsWith(first, StringComparison.OrdinalIgnoreCase))) info.ArgumentList.Add("-addnode=" + first);
         if (tor) { info.ArgumentList.Add("-proxy=127.0.0.1:9050"); info.ArgumentList.Add("-proxyrandomize=1"); }
         // Room in every block template for the coinbase of Mine together: up to 2,000 outputs, about 86 KB (docs/POOL.md). The node keeps it in bytes too, for the size limit.
         info.ArgumentList.Add("-blockreservedweight=100000");

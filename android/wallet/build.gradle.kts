@@ -17,8 +17,19 @@ android {
         versionName = "0.1.0"
         ndk { abiFilters += listOf("arm64-v8a") }
     }
+    // The release key stays outside the source. scripts/build-android.sh release says where it is and asks its password.
+    val key = System.getenv("BITGEM_KEYSTORE")
+    if (key != null) signingConfigs.create("release") {
+        storeFile = file(key)
+        storePassword = System.getenv("BITGEM_KEY_PASSWORD")
+        keyAlias = "bitgem"
+        keyPassword = System.getenv("BITGEM_KEY_PASSWORD")
+    }
     buildTypes {
-        release { isMinifyEnabled = false }
+        release {
+            isMinifyEnabled = false
+            signingConfig = signingConfigs.findByName("release")
+        }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

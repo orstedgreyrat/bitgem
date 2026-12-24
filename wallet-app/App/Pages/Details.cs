@@ -165,7 +165,7 @@ public static class PaymentDetails
                 else lines.Add(("To (yours)", a.Address, true));
                 lines.Add(("Network fee", a.Kind == ActivityKind.Sent ? $"{Amount.Format(a.Fee)} GEM" : a.Kind == ActivityKind.Mined ? "None, a mining reward" : "Paid by the sender", false));
                 lines.Add(("Transaction", a.TxId, true));
-                var explorer = Session.Net == Network.Test ? $"{GemExplorer}/#/tx/{a.TxId}" : null;
+                var explorer = GemExplorer is { } site ? $"{site}/#/tx/{a.TxId}" : null;
                 return new(Asset.Gem, title, a.Value, 8, a.Kind != ActivityKind.Sent, state, a.Time, a.Block, lines, a.TxId, explorer, null, a is { Kind: ActivityKind.Sent, Confirmations: 0, Failed: false } ? a : null);
             }
             case EvmEntry e:
@@ -331,8 +331,8 @@ public static class PaymentDetails
         }
     }
 
-    /// <summary>The test network's explorer runs on the testnet computer. Its address changes when that computer restarts (see Testnet/README.md).</summary>
-    public const string GemExplorer = "http://testnet.bitgem.org:34480";
+    /// <summary>The public explorer of this network. The practice network has none.</summary>
+    public static string? GemExplorer => Session.Net.MeetingPoint is { } host ? Session.Net == Network.Main ? "https://bitgem.org/explorer" : $"http://{host}:34480" : null;
 
     /// <summary>The page of a payment (or of an address when the payment has no hash) on the usual explorer of each network.</summary>
     public static string? EvmExplorer(string net, string id, bool address) => net switch

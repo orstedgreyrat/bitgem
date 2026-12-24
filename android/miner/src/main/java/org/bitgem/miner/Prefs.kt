@@ -7,14 +7,14 @@ package org.bitgem.miner
 import android.app.ActivityManager
 import android.content.Context
 
-/** What the person chose, kept on the phone. Only the test network for now. */
+/** What the person chose, kept on the phone. */
 class Prefs(context: Context) {
     private val p = context.getSharedPreferences("miner", Context.MODE_PRIVATE)
     val cores = Runtime.getRuntime().availableProcessors()
     /** Fast mode needs 2.3 GB; phones with less than 6 GB start with light mode. */
     private val bigMemory = ActivityManager.MemoryInfo().also { (context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).getMemoryInfo(it) }.totalMem >= 6L shl 30
 
-    var address: String get() = p.getString("address", "")!!; set(v) = p.edit().putString("address", v).apply()
+    var address: String get() = p.getString("address", "")!!.takeIf { GemAddress.valid(it) } ?: ""; set(v) = p.edit().putString("address", v).apply()
     var chargingOnly: Boolean get() = p.getBoolean("charging", true); set(v) = p.edit().putBoolean("charging", v).apply()
     var screenOffOnly: Boolean get() = p.getBoolean("screenOff", false); set(v) = p.edit().putBoolean("screenOff", v).apply()
     var threads: Int get() = p.getInt("threads", maxOf(1, cores / 2)).coerceIn(1, cores); set(v) = p.edit().putInt("threads", v).apply()
@@ -25,17 +25,18 @@ class Prefs(context: Context) {
     var wanted: Boolean get() = p.getBoolean("wanted", false); set(v) = p.edit().putBoolean("wanted", v).apply()
 
     companion object {
-        const val NET = "tgem"
-        const val POOL_PORT = 34446
-        /** Where a new phone starts looking for members: the meeting point of the test network. More seeds,
-         *  run by different people, come into this list before the launch; any one of them is enough. */
-        val SEEDS = listOf("testnet.bitgem.org:34446")
+        /** Whether the main network has its first block: see Network.Launched in wallet-app/Core/Address.cs. */
+        const val LAUNCHED = true
+        val NET = if (LAUNCHED) "gem" else "tgem"
+        /** Where a new phone starts looking for members: the meeting point of the network. More seeds, run by
+         *  different people, belong in this list; any one of them is enough. */
+        val SEEDS = listOf(if (LAUNCHED) "main.bitgem.org:24446" else "testnet.bitgem.org:34446")
         const val DEFAULT_HELPER = ""
         const val RESUME_BELOW = 5
     }
 }
 
-/** Checks a GEM address (bech32m, witness version 2, 32 bytes) of the test network. */
+/** Checks a GEM address (bech32m, witness version 2, 32 bytes) of this network. */
 object GemAddress {
     private const val CHARSET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
     private fun polymod(v: IntArray): Int {

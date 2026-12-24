@@ -4,7 +4,7 @@
     <!-- Only to scan the code of Bitgem Miner. -->
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
-    <!-- The test network server speaks plain HTTP for now; at the launch phones read compact block filters instead. -->
+    <!-- The server of the test network, and one that a person runs at home, speak plain HTTP. The one of the main network uses HTTPS. -->
     <application
         android:label="Bitgem Wallet"
         android:icon="@mipmap/ic_launcher"

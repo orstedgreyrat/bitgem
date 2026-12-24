@@ -22,7 +22,7 @@ Bitgem Miner (command line)
   --public-pool <fee> open the pool of the validator here to everybody, for 0 to 5 percent; needs --validator-file
   --validator-file <f> the validator.json of that validator; only one computer may sign with it, this program never signs blocks
   --alone             mine alone (remembered, the default)
-  --network <n>       test (default for now), practice or main
+  --network <n>       main (default), test or practice
   --data <folder>     where the node, miner.json and miner.log are kept
   --programs <folder> where bitgemd and bitgem-miner are (default: next to this program, or ./node)
   --pool-port <p>     port of the pool (default 24446 main, 34446 test, 44446 practice)
@@ -56,7 +56,7 @@ List<string> Values(string name) { var all = new List<string>(); while (Value(na
 try
 {
     if (Flag("--help") || Flag("-h")) { Console.WriteLine(Help); return 0; }
-    var net = (Value("--network") ?? "test") switch
+    var net = (Value("--network") ?? Network.Default.Chain) switch
     {
         "practice" or "local" or "regtest" => Network.Local,
         "test" => Network.Test,

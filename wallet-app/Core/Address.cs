@@ -16,13 +16,21 @@ public sealed record Network(string Chain, string Hrp, string Folder, bool Pract
     public int BlockSeconds => 300;
     public int Maturity => 100;
 
-    /// <summary>The network an app starts on: test, unless it is started with --network practice. The main network
+    /// <summary>Whether the main network has its first block. scripts/launch-genesis.js sets it to true on launch day, together
+    /// with the block in src/kernel/chainparams.cpp and the phone apps. From then on every app starts on the main network.</summary>
+    public static readonly bool Launched = true;
+    public static Network Default => Launched ? Main : Test;
+
+    /// <summary>The network an app starts on: <see cref="Default"/>, unless it is started with --network. The main network
     /// cannot be chosen until its first block is mined.</summary>
     public static Network FromArgs(IReadOnlyList<string> args)
     {
-        for (int i = 0; i + 1 < args.Count; i++) if (args[i] == "--network") return args[i + 1] == "practice" ? Local : Test;
-        return Test;
+        for (int i = 0; i + 1 < args.Count; i++) if (args[i] == "--network") return args[i + 1] switch { "practice" => Local, "test" => Test, _ => Default };
+        return Default;
     }
+
+    /// <summary>The public computer that a new node, phone or explorer link of this network goes to first. Null: none.</summary>
+    public string? MeetingPoint => Chain switch { "main" => "main.bitgem.org", "test" => "testnet.bitgem.org", _ => null };
 }
 
 /// <summary>Where a person can thank the developers of Bitgem. A key is the same on every network, only the first letters of its address differ.</summary>

@@ -68,6 +68,19 @@ Check("official example with 12 words", Convert.ToHexStringLower(RecoveryWords.T
 Check("12 words of zeros", string.Join(' ', RecoveryWords.FromEntropy(new byte[16])) == string.Concat(Enumerable.Repeat("abandon ", 11)) + "about");
 Check("a wrong last word of 12 is found", Error(() => RecoveryWords.ToEntropy(twelve.Replace("yellow", "zoo"))).Contains("belong together"));
 Check("13 words are refused", Error(() => RecoveryWords.ToEntropy(twelve + " zoo")).Contains("13 now"));
+{
+    // Launch day: the wallets of the test network come along to the main network.
+    var place = Directory.CreateTempSubdirectory("bitgem-bring-").FullName;
+    string from = Path.Combine(place, "test.dat"), to = Path.Combine(place, "main.dat");
+    var kept = RandomNumberGenerator.GetBytes(32);
+    using (var v = Vault.Create(from, "a long password 1")) v.Add("Savings", "#2E9E6B", kept, false);
+    var same = File.ReadAllBytes(from);
+    Check("a wrong password brings no wallets to the main network", Error(() => Vault.Bring(to, from, "another password 2")).Contains("not correct") && !File.Exists(to));
+    using (var v = Vault.Bring(to, from, "a long password 1")) Check("the wallets come along to the main network", v.Wallets.Count == 1 && v.Wallets[0].Name == "Savings" && v.Entropy(v.Wallets[0]).AsSpan().SequenceEqual(kept));
+    using (var v = Vault.Open(to, "a long password 1")) Check("they are still there after closing the app, and the old file did not change", v.Wallets.Count == 1 && File.ReadAllBytes(from).AsSpan().SequenceEqual(same));
+    Directory.Delete(place, true);
+    Check("before the launch every app starts on the test network", Network.Launched || Network.FromArgs(["--network", "main"]) == Network.Test && Network.FromArgs([]) == Network.Test && Network.FromArgs(["--network", "practice"]) == Network.Local);
+}
 Check("a private key can be written and read", PrivateKey.Parse(" " + PrivateKey.Format(Enumerable.Range(0, 32).Select(i => (byte)i).ToArray()).ToUpper() + "\n")[31] == 31);
 Check("bad private keys are refused", Error(() => PrivateKey.Parse("abc")).Contains("3 now") && Error(() => PrivateKey.Parse(new string('g', 64))).Contains("\"g\"") && Error(() => PrivateKey.Parse("5HueCGU8rMjxEXxiPuD5BDku4MkFqeZyd4dZ1jvhTVqvbTLvyTJ")).Contains("Bitcoin"));
 using (var k = new KeyTree(new byte[16]))

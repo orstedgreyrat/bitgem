@@ -163,6 +163,7 @@ BasicTestingSetup::BasicTestingSetup(const ChainType chainType, TestOpts opts)
         {
             "dummy",
             "-printtoconsole=0",
+            "-prelaunch=1", // most tests use the rules of the main network
             "-testrandomx=0", // thousands of blocks are mined, see randomx tests in pow_tests
             "-testlegacyoutputs=1", // the inherited tests use ECDSA keys, see mldsa_tests
             "-logsourcelocations",

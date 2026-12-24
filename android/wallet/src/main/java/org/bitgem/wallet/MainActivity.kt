@@ -149,7 +149,7 @@ private fun Welcome(vault: Vault, done: () -> Unit) {
         "start" -> Column(Modifier.fillMaxSize().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
             Image(painterResource(R.drawable.gem_logo), null, Modifier.size(96.dp))
             Text("Bitgem Wallet", fontSize = 24.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(top = 16.dp))
-            Text("Test network", color = Mute, style = small)
+            Text(Vault.NET.label, color = Mute, style = small)
             Spacer(Modifier.height(36.dp))
             Primary("Create a new wallet") { entropy = WalletModel.newEntropy(); step = "words" }
             Spacer(Modifier.height(10.dp))
@@ -261,7 +261,7 @@ private fun HomeScreen(vault: Vault, send: () -> Unit, receive: () -> Unit, scan
             Image(painterResource(R.drawable.gem_logo), null, Modifier.size(40.dp))
             Column(Modifier.weight(1f).padding(start = 10.dp)) {
                 Text(vault.name, fontWeight = FontWeight.Medium, fontSize = 16.sp)
-                Text("Test network", color = Mute, style = small)
+                Text(Vault.NET.label, color = Mute, style = small)
             }
             Secondary("Scan", Modifier.width(88.dp), onClick = scan)
         }
@@ -359,7 +359,7 @@ private fun SendScreen(back: () -> Unit) {
         else -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp)) {
             Header("Send GEM", back = back)
             Label("To", top = 0.dp)
-            Field(to, { to = it.trim() }, placeholder = "tgem1z…")
+            Field(to, { to = it.trim() }, placeholder = "${Vault.NET.hrp}1z…")
             Label("Amount")
             Row(Modifier.fillMaxWidth().border(BorderStroke(1.dp, Line), RoundedCornerShape(8.dp)).background(Card, RoundedCornerShape(8.dp)).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                 BasicTextField(if (all) plan?.getOrNull()?.let { Amount.format(it.value).replace(",", "") } ?: "" else amount, { amount = it; all = false }, singleLine = true,
@@ -523,10 +523,10 @@ private fun SettingsScreen(vault: Vault, forget: () -> Unit) {
         Column(Modifier.padding(vertical = 10.dp)) {
             Text("Bitgem server", fontWeight = FontWeight.Medium, style = small, modifier = Modifier.padding(bottom = 8.dp))
             Field(server, { server = it.trim() })
-            Text("A phone runs no node. On the test network it asks this server for the coins of its addresses; the keys stay on the phone.", color = Mute, style = small, modifier = Modifier.padding(top = 6.dp))
+            Text("A phone runs no node. It asks this server for the coins of its addresses; the keys stay on the phone.", color = Mute, style = small, modifier = Modifier.padding(top = 6.dp))
             val good = Regex("^https?://[A-Za-z0-9.\\-\\[\\]:]+(:\\d+)?/?$").matches(server)
             if (server != vault.server) Row(Modifier.padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(if (good) "" else "Write it as http://host:port", color = Bad, style = small, modifier = Modifier.weight(1f))
+                Text(if (good) "" else "Write it as https://host or http://host:port", color = Bad, style = small, modifier = Modifier.weight(1f))
                 Secondary("Use this server", Modifier.width(170.dp)) { if (good) { vault.server = server.trimEnd('/'); server = vault.server; WalletModel.refreshSoon() } }
             }
         }

@@ -2,7 +2,7 @@
 
 The node, the miner, the wallet and the explorer of Bitgem, a coin that is mined with an ordinary CPU.
 
-Bitgem is in development. Only its test network runs, and test coins have no value. Nobody outside the project has reviewed this code yet.
+The main network started on 24 December 2026. Bitgem is new, and nobody outside the project has reviewed this code yet.
 
 - Whitepaper: [whitepaper/bitgem.pdf](whitepaper/bitgem.pdf)
 - Website: https://bitgem.org
@@ -35,9 +35,11 @@ Ubuntu 24.04 or newer:
     cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_GUI=OFF -DWITH_ZMQ=OFF -DBUILD_TESTS=OFF -DBUILD_BENCH=OFF -DBUILD_FUZZ_BINARY=OFF -DENABLE_EXTERNAL_SIGNER=OFF -DENABLE_IPC=OFF
     cmake --build build --parallel --target bitcoind bitcoin-cli bitgem_miner bitgem_keys
 
-The programs `bitgemd`, `bitgem-cli` and `bitgem-miner` are then in `build/bin`. To join the test network:
+The programs `bitgemd`, `bitgem-cli` and `bitgem-miner` are then in `build/bin`. To join the main network:
 
-    build/bin/bitgemd -chain=test -addnode=testnet.bitgem.org
+    build/bin/bitgemd
+
+It finds the first node by itself. `-chain=test -addnode=testnet.bitgem.org` joins the test network, whose coins have no value.
 
 ## Build the apps
 

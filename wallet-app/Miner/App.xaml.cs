@@ -13,8 +13,7 @@ namespace Bitgem.Miner;
 
 public partial class App : Application
 {
-    /// <summary>Changes to <see cref="Network.Main"/> on launch day, together with the wallet.</summary>
-    public static Network Net { get; private set; } = Network.Local;
+    public static Network Net { get; private set; } = Network.Default;
 
     private Mutex? _single;
     private static string _walletFolder = "";

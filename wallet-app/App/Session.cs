@@ -19,6 +19,8 @@ public sealed class Settings
     public bool Tor { get; set; }
     /// <summary>The wallets of the practice network were copied to the test network.</summary>
     public bool PracticeCopied { get; set; }
+    /// <summary>The wallets of the test network were copied to the main network, or are not wanted there.</summary>
+    public bool TestCopied { get; set; }
     /// <summary>How many times its value rewriting a received payment must cost, 1 to 100: see <see cref="Finality"/>.</summary>
     public int FinalTimes { get; set; } = Finality.Default;
     /// <summary>Servers that the person chose, by network.</summary>
@@ -28,8 +30,7 @@ public sealed class Settings
 /// <summary>Everything behind the windows: the node, the settings, and the wallets while the app is unlocked.</summary>
 public sealed class Session(string folder)
 {
-    /// <summary>Changes to <see cref="Network.Main"/> on launch day.</summary>
-    public static Network Net { get; set; } = Network.Local;
+    public static Network Net { get; set; } = Network.Default;
 
     private readonly string _folder = Path.Combine(folder, Net.Practice ? "practice" : Net.Chain);
     /// <summary>The app's files of this network, where Bitgem Miner leaves its requests.</summary>
@@ -59,7 +60,10 @@ public sealed class Session(string folder)
     /// <summary>The coin that Send, Receive and the coin page are about.</summary>
     public string CoinId { get; set; } = Asset.Gem.Id;
     public Asset Coin => EvmService.AssetsOf(Current!.Info) is var all ? all.FirstOrDefault(a => a.Id == CoinId) ?? all[0] : null!;
-    public bool HasVault => File.Exists(VaultFile);
+    public bool HasVault => File.Exists(VaultFile) || TestVault is not null;
+    /// <summary>The wallets that this person used on the test network, while the main network has none. They hold the real coins of
+    /// the other networks too, so they come along: the same password opens them.</summary>
+    private string? TestVault => Net.Chain == "main" && !Settings.TestCopied && !File.Exists(VaultFile) && Path.Combine(folder, Network.Test.Chain, "wallets.dat") is var f && File.Exists(f) ? f : null;
     public event Action? Changed;
 
     public void Load()
@@ -114,6 +118,13 @@ public sealed class Session(string folder)
     public async Task CreateVaultAsync(string password) => UseVault(await Task.Run(() => Vault.Create(VaultFile, password)));
     public async Task UnlockAsync(string password) => UseVault(await Task.Run(() =>
     {
+        if (TestVault is { } test)
+        {
+            var main = Vault.Bring(VaultFile, test, password);
+            Settings.TestCopied = true;
+            SaveSettings();
+            return main;
+        }
         var v = Vault.Open(VaultFile, password);
         // The first versions started on the practice network, so wallets with real coins of other networks can be in its file.
         var old = Path.Combine(folder, "practice", "wallets.dat");
@@ -126,6 +137,8 @@ public sealed class Session(string folder)
     /// <summary>For a forgotten password. The old file is kept, in case the password comes back.</summary>
     public void SetVaultAside()
     {
+        // The wallets of the test network stay in their own file. The person starts new ones here.
+        if (TestVault is not null) { Settings.TestCopied = true; SaveSettings(); return; }
         File.Move(VaultFile, VaultFile + $".old-{DateTime.Now:yyyyMMdd-HHmmss}");
         if (Settings.PracticeCopied) { Settings.PracticeCopied = false; SaveSettings(); }
     }

@@ -117,7 +117,14 @@ class KeyTree(entropy: ByteArray) : AutoCloseable {
 }
 
 data class Network(val chain: String, val hrp: String) {
+    /** What the person reads under the name of the app. */
+    val label get() = when (chain) { "main" -> "Bitgem network"; "test" -> "Test network"; else -> "Practice network" }
+    /** The explorer with --wallet-api that a new phone asks. */
+    val server get() = if (chain == "main") "https://main.bitgem.org" else "http://testnet.bitgem.org:34480"
     companion object {
+        /** Whether the main network has its first block: see Network.Launched in wallet-app/Core/Address.cs. */
+        const val LAUNCHED = true
+        val Default get() = if (LAUNCHED) Main else Test
         val Main = Network("main", "gem")
         val Test = Network("test", "tgem")
         /** The practice network of one computer, only for tests of debug builds. */
