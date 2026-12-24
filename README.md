@@ -4,7 +4,8 @@ The node, the miner, the wallet and the explorer of Bitgem, a coin that is mined
 
 Bitgem is in development. Only its test network runs, and test coins have no value. Nobody outside the project has reviewed this code yet.
 
-- Website and whitepaper: https://bitgem.org
+- Whitepaper: [whitepaper/bitgem.pdf](whitepaper/bitgem.pdf)
+- Website: https://bitgem.org
 - Finished programs: https://github.com/orstedgreyrat/bitgem.org/releases
 
 ## What is different from Bitcoin Core
@@ -24,6 +25,7 @@ The node is made from Bitcoin Core 32.2. The first commit here holds that versio
 | `src` | The node. Most code of Bitgem itself is in `src/bitgem` |
 | `wallet-app` | The apps in C#: `App` is the wallet for Windows, `Miner` and `MinerLinux` the miner with a window, `MinerCli` the miner for the command line and for servers, `Validator`, `Explorer`, and `Core`, which all of them share |
 | `android` | Wallet and miner for Android |
+| `whitepaper` | The whitepaper |
 
 ## Build the node on Linux
 
