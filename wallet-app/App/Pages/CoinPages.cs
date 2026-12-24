@@ -39,7 +39,7 @@ public partial class CoinPage : UserControl, IRefresh
         else
         {
             NoteText.Text = "This is the practice network. Its coins have no value and stay on this computer.";
-            FirstName.Text = "Maturing";
+            FirstName.Text = "Available now";
         }
     }
 
@@ -48,11 +48,11 @@ public partial class CoinPage : UserControl, IRefresh
         var s = App.Session;
         MainWindow.ShowRefresh(RefreshButton);
         if (s.Current is not { } w) return;
-        Value.Text = s.Settings.HideBalances ? "••••••" : _coin.IsGem ? Amount.Format(w.Available) : w.Coins.TryGetValue(_coin.Id, out var v) ? Units.Short(v, _coin.Decimals) : "-";
+        Value.Text = s.Settings.HideBalances ? "••••••" : _coin.IsGem ? Amount.Format(w.Total) : w.Coins.TryGetValue(_coin.Id, out var v) ? Units.Short(v, _coin.Decimals) : "-";
         Value.ToolTip = s.Settings.HideBalances || _coin.IsGem || !w.Coins.TryGetValue(_coin.Id, out v) ? null : $"{Units.Format(v, _coin.Decimals)} {_coin.Symbol}";
         Symbol.Text = _coin.Symbol;
         Under.Text = s.Worth(w, _coin) is { Length: > 0 } worth ? $"{worth} · {_under}" : _under;
-        if (_coin.IsGem) First.Text = s.Show(w.Maturing);
+        if (_coin.IsGem) (First.Text, First.ToolTip) = (s.Show(w.Available), w.Maturing > 0 ? $"{s.Show(w.Maturing)} from mining can be sent after 100 more blocks" : null);
         if (_coin.IsBitcoin) First.Text = s.Bitcoin(w.BtcPending);
         var problem = _coin.IsGem ? s.NodeProblem ?? w.Problem : w.NetProblems.GetValueOrDefault(_coin.NetId);
         State.Text = problem is null ? _coin.IsGem ? s.NodeReady ? "Connected" : "Starting..." : w.Online.Contains(_coin.NetId) ? "Connected" : "Connecting..." : "Not connected";

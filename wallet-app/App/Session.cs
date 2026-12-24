@@ -268,7 +268,7 @@ public sealed class Session(string folder)
     public string StatusDetail => NodeProblem ?? (Service?.Status is not { } s || !NodeReady ? "The Bitgem node is loading" : Net.Practice ? $"Block {s.Blocks:N0} · GEM without value{Networks}" : $"Block {s.Blocks:N0} · {s.Peers} connections{(Settings.Tor ? " · Tor" : "")}{Networks}");
     private string Networks => Current is not { } w || w.Info is { SingleKey: true, HasGem: true } ? "" : $"\n{w.Online.Count + 1} of {1 + (w.Info.HasBtc ? 1 : 0) + AllNetworks.All.Count(w.Info.Has)} networks connected";
     /// <summary>The balance of a coin, short enough for lists.</summary>
-    public string Balance(OpenWallet w, Asset a) => a.IsGem ? Show(w.Available) : Settings.HideBalances ? "••••••" : w.Coins.TryGetValue(a.Id, out var v) ? $"{Units.Short(v, a.Decimals)} {a.Symbol}" : "-";
+    public string Balance(OpenWallet w, Asset a) => a.IsGem ? Show(w.Total) : Settings.HideBalances ? "••••••" : w.Coins.TryGetValue(a.Id, out var v) ? $"{Units.Short(v, a.Decimals)} {a.Symbol}" : "-";
     /// <summary>The balance that stands for the whole wallet: GEM, or for a key of another network its first coin.</summary>
     public string Balance(OpenWallet w) => Balance(w, EvmService.AssetsOf(w.Info)[0]);
     /// <summary>What an amount of a coin is worth in dollars now, or empty.</summary>

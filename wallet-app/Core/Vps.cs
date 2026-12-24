@@ -230,7 +230,7 @@ public sealed partial class Vps(string folder, string programs, Network net, Nod
     private string Explain(string errors)
     {
         if (errors.Contains("IDENTIFICATION HAS CHANGED") || errors.Contains("Host key verification failed")) return OtherIdentity;
-        if (errors.Contains("Permission denied")) return !Data.OwnKey ? "The VPS did not accept this user and password." : Data.User == "root" ? "The VPS did not accept this key. Paste it at your provider first. Some providers use another user than root." : $"The VPS did not accept this key for the user {Data.User}. Paste it at your provider first. Many providers use the user root.";
+        if (errors.Contains("Permission denied")) return !Data.OwnKey ? _byFile ? "The VPS did not accept this key file for this user." : "The VPS did not accept this user and password." : Data.User == "root" ? "The VPS did not accept this key. Paste it at your provider first. Some providers use another user than root." : $"The VPS did not accept this key for the user {Data.User}. Paste it at your provider first. Many providers use the user root.";
         if (errors.Contains("Could not resolve") || errors.Contains("not known")) return $"There is no server with the address {Data.Host}.";
         if (errors.Contains("refused")) return $"The server answers, but not for SSH on port {Data.Port}.";
         if (errors.Contains("timed out") || errors.Contains("No route") || errors.Contains("unreachable")) return "The VPS does not answer. Is it on, and is the address right?";
@@ -396,11 +396,19 @@ public sealed partial class Vps(string folder, string programs, Network net, Nod
         await WaitForLinkAsync(stop);
     }
 
+    private bool _byFile;
+
     /// <summary>What the person signs in with. A key file is copied for the moment: SSH refuses one that others can read, and where the person keeps it is not for this app to change.</summary>
     private async Task<SignIn> SignInAsync(string password, string file, CancellationToken stop)
     {
         Directory.CreateDirectory(folder);
-        if (file.Length == 0) return new(password, null);
+        _byFile = file.Length > 0;
+        if (!_byFile) return new(password, null);
+        // The public half, a PuTTY key or something else: SSH would only say that the server refused.
+        var head = new byte[100];
+        using (var f = File.OpenRead(file)) head = head[..await f.ReadAtLeastAsync(head, head.Length, false, stop)];
+        if (Encoding.ASCII.GetString(head) is var text && !(text.Contains("-----BEGIN ") && text.Contains("PRIVATE KEY-----")))
+            throw new WalletException(file.EndsWith(".pub", StringComparison.OrdinalIgnoreCase) ? "This is the public half of the key. Choose the file with the same name without .pub." : "This is not an OpenSSH private key. Choose the file that belongs to the public key at your provider.");
         var own = Path.Combine(folder, "first-key");
         File.WriteAllText(own, "");
         Close(own);

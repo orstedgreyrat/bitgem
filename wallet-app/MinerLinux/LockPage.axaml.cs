@@ -127,7 +127,10 @@ public partial class LockPage : UserControl
 
     private void UserChanged(object? sender, TextChangedEventArgs e) { if (KeyPart is { IsVisible: true }) OwnKeyText.Text = App.Vps.KeyFor(User.Text ?? "") ?? ""; }
     private async void CreateKey(object? sender, RoutedEventArgs e) => await MakeKeyAsync(false);
-    private async void NewKey(object? sender, RoutedEventArgs e) => await MakeKeyAsync(true);
+    private async void NewKey(object? sender, RoutedEventArgs e)
+    {
+        if (await Host.AskAsync("Make a new SSH key?", "The key that is shown now is replaced and cannot be brought back. A server that has it refuses this app until you paste the new key there.", "Make a new key")) await MakeKeyAsync(true);
+    }
 
     internal async Task MakeKeyAsync(bool another)
     {

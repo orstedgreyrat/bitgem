@@ -30,13 +30,19 @@ public partial class HomePage : UserControl, IRefresh
         if (s.Current is not { } w) return;
         Back.Color = w.Info.Color;
         var main = EvmService.AssetsOf(w.Info)[0];
-        var all = main.IsGem ? Amount.Format(w.Available) : Units.Short(w.Coins.GetValueOrDefault(main.Id), main.Decimals);
+        var all = main.IsGem ? Amount.Format(w.Total) : Units.Short(w.Coins.GetValueOrDefault(main.Id), main.Decimals);
         var point = all.IndexOf('.');
         (Whole.Text, Rest.Text) = s.Settings.HideBalances ? ("••••••", "") : (all[..point], $"{all[point..]} {main.Symbol}");
         PendingBox.Visibility = w.Pending > 0 ? Visibility.Visible : Visibility.Collapsed;
         MaturingBox.Visibility = w.Maturing > 0 ? Visibility.Visible : Visibility.Collapsed;
         Pending.Text = s.Show(w.Pending);
         Maturing.Text = s.Show(w.Maturing);
+        // Mined coins belong to the balance, but not to what can be sent now.
+        Title.Text = w.Maturing > 0 ? "Balance" : "Available";
+        ReadyBox.Visibility = MaturingBox.Visibility;
+        Ready.Text = s.Show(w.Available);
+        var next = w.NextReady(Session.Net);
+        MaturingTitle.Text = next == 0 ? "Maturing" : $"Maturing, next in {Wait(next)}";
         var practice = Session.Net.Practice;
         var problem = w.Info.HasGem ? s.NodeProblem ?? w.Problem : null;
         Notice.Visibility = practice && w.Info.HasGem || problem is not null ? Visibility.Visible : Visibility.Collapsed;
@@ -49,6 +55,9 @@ public partial class HomePage : UserControl, IRefresh
         Rows.Children.Clear();
         foreach (var a in Coins.Shown(w)) Rows.Children.Add(Coins.Row(a, () => { s.CoinId = a.Id; App.Shell.Go("Coin"); }, true));
     }
+
+    /// <summary>About how long some blocks take, at 5 minutes each.</summary>
+    internal static string Wait(int blocks) => blocks < 12 ? $"about {blocks * 5} min" : $"about {Math.Round(blocks / 12.0)} h";
 
     private async void GetCoins(object sender, RoutedEventArgs e)
     {

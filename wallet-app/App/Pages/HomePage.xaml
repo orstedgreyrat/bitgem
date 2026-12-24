@@ -3,11 +3,12 @@
         <Grid DockPanel.Dock="Top" Height="172">
             <l:Facets x:Name="Back" />
             <Grid Margin="28,22" TextElement.Foreground="White">
-                <StackPanel VerticalAlignment="Top"><TextBlock Text="Available" /><TextBlock x:Name="Balance" FontFamily="{StaticResource Display}" FontSize="46" FontWeight="SemiBold" Typography.NumeralAlignment="Tabular" TextTrimming="CharacterEllipsis"><Run x:Name="Whole" /><Run x:Name="Rest" FontSize="24" FontWeight="Normal" /></TextBlock></StackPanel>
+                <StackPanel VerticalAlignment="Top"><TextBlock x:Name="Title" Text="Available" /><TextBlock x:Name="Balance" FontFamily="{StaticResource Display}" FontSize="46" FontWeight="SemiBold" Typography.NumeralAlignment="Tabular" TextTrimming="CharacterEllipsis"><Run x:Name="Whole" /><Run x:Name="Rest" FontSize="24" FontWeight="Normal" /></TextBlock></StackPanel>
                 <StackPanel Orientation="Horizontal" VerticalAlignment="Bottom" HorizontalAlignment="Left"><Button x:Name="Send" Style="{StaticResource OnColor}" Margin="0,0,10,0" Click="ToSend" /><Button x:Name="Receive" Style="{StaticResource OnColor}" Click="ToReceive" /></StackPanel>
                 <StackPanel Orientation="Horizontal" VerticalAlignment="Bottom" HorizontalAlignment="Right">
                     <StackPanel x:Name="PendingBox" Margin="24,0,0,0" ToolTip="Payments to you that are not in a block yet"><TextBlock Text="On the way" FontSize="13" TextAlignment="Right" /><TextBlock x:Name="Pending" FontSize="13" FontWeight="SemiBold" TextAlignment="Right" /></StackPanel>
-                    <StackPanel x:Name="MaturingBox" Margin="24,0,0,0" ToolTip="Mined coins can be used after 100 more blocks"><TextBlock Text="Maturing" FontSize="13" TextAlignment="Right" /><TextBlock x:Name="Maturing" FontSize="13" FontWeight="SemiBold" TextAlignment="Right" /></StackPanel>
+                    <StackPanel x:Name="ReadyBox" Margin="24,0,0,0" ToolTip="Coins that you can send now"><TextBlock Text="Available now" FontSize="13" TextAlignment="Right" /><TextBlock x:Name="Ready" FontSize="13" FontWeight="SemiBold" TextAlignment="Right" /></StackPanel>
+                    <StackPanel x:Name="MaturingBox" Margin="24,0,0,0" ToolTip="Mined coins are yours, and can be sent after 100 more blocks"><TextBlock x:Name="MaturingTitle" Text="Maturing" FontSize="13" TextAlignment="Right" /><TextBlock x:Name="Maturing" FontSize="13" FontWeight="SemiBold" TextAlignment="Right" /></StackPanel>
                 </StackPanel>
             </Grid>
         </Grid>

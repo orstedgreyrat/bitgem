@@ -593,13 +593,17 @@ public sealed class PoolService : IDisposable
         {
             if (_board is not null && Rules.Tag.Length > 0) foreach (var h in _board.HostsOf(Rules.Tag)) Learn(h, false);
             // Members are often Bitgem nodes too. The practice network has no connections between computers.
-            if (!_net.Practice && Rules.Tag.Length == 0 && clock.Elapsed.TotalSeconds - nodeAt > 60)
+            if (!_net.Practice && Rules.Tag.Length == 0 && clock.Elapsed.TotalSeconds - nodeAt > (Peers > 0 ? 60 : 10)) // sooner while alone: a node that just started has no peers yet
             {
                 nodeAt = clock.Elapsed.TotalSeconds;
                 try
                 {
                     foreach (var n in (await _node.CallAsync("getpeerinfo")).EnumerateArray())
-                        if (System.Net.IPEndPoint.TryParse(n.GetProperty("addr").GetString() ?? "", out var ep)) Learn(Key(ep.Address, PoolRules.PortOf(_net)), false);
+                    {
+                        var addr = n.GetProperty("addr").GetString() ?? "";
+                        if (System.Net.IPEndPoint.TryParse(addr, out var ep)) Learn(Key(ep.Address, PoolRules.PortOf(_net)), false);
+                        else await LearnNameAsync(addr);
+                    }
                 }
                 catch (Exception e) when (e is HttpRequestException or IOException or RpcException or UnauthorizedAccessException) { }
             }
@@ -615,6 +619,32 @@ public sealed class PoolService : IDisposable
             await Task.WhenAll(wanted.Select(TryAsync));
             try { await Task.Delay(3000, _stop.Token); } catch (OperationCanceledException) { return; }
         }
+    }
+
+    /// <summary>The node names a peer from its settings by host name, such as main.bitgem.org, with or without a port, and not by its address.</summary>
+    private async Task LearnNameAsync(string addr)
+    {
+        int at = addr.LastIndexOf(':');
+        var host = at < 0 ? addr : addr[..at];
+        if (Uri.CheckHostName(host) != UriHostNameType.Dns) return;
+        int port = PoolRules.PortOf(_net);
+        // Through Tor the name is looked up at the exit. A lookup from here would show what this computer does.
+        if (_proxy is not null)
+        {
+            var name = $"{host}:{port}";
+            if (host != _net.MeetingPoint) return;
+            lock (_book) if (!_self.Contains(name) && !(_others.TryGetValue(name, out var other) && DateTime.UtcNow - other < TimeSpan.FromMinutes(10))) _book.TryAdd(name, (DateTime.MinValue, 0, false));
+            return;
+        }
+        try
+        {
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token);
+            limit.CancelAfter(5000);
+            var all = await System.Net.Dns.GetHostAddressesAsync(host, limit.Token);
+            var v4 = all.Where(a => a.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork).ToArray();
+            foreach (var ip in (v4.Length > 0 ? v4 : all).Take(4)) Learn(Key(ip, port), false);
+        }
+        catch (Exception e) when (e is System.Net.Sockets.SocketException or OperationCanceledException) { }
     }
 
     private async Task TryAsync(string address)
@@ -805,6 +835,8 @@ public sealed class PoolService : IDisposable
                     bool keepNew = p.Outgoing == string.CompareOrdinal(_me, me) < 0;
                     var extra = keepNew ? twin : p;
                     extra.Quiet = true;
+                    // One member under two addresses, such as its name and its number: one of them is enough for a while.
+                    if (p.Outgoing && twin.Outgoing && extra.Address is { } alias && twin.Address != p.Address) NotOurs(alias);
                     extra.Close();
                     if (!keepNew) return;
                 }
@@ -875,7 +907,8 @@ public sealed class PoolService : IDisposable
             else more = oldest.Info.Previous;
         }
         if (more is not null) { p.Send(new { t = "get", id = more, n = Batch }); return; }
-        foreach (var s in ready!) _incoming.Writer.TryWrite((s, p, true, null));
+        // An uncle comes behind the share that takes it in, but it must be known before that share is checked. It is always lower.
+        foreach (var s in ready!.OrderBy(s => s.Info.Height)) _incoming.Writer.TryWrite((s, p, true, null));
     }
 
     /// <summary>One other member.</summary>

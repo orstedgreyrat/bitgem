@@ -29,6 +29,10 @@ public sealed class OpenWallet(WalletInfo info)
 {
     public WalletInfo Info => info;
     public long Available, Pending, Maturing;
+    /// <summary>What the person owns: the coins to use now and the mined ones that wait for their 100 blocks.</summary>
+    public long Total => Available + Maturing;
+    /// <summary>Blocks until the next mined coins can be used; 0: none wait.</summary>
+    public int NextReady(Network net) => Activity.Where(a => a.Maturing).Select(a => Math.Max(1, net.Maturity + 1 - a.Confirmations)).DefaultIfEmpty(0).Min();
     public IReadOnlyList<Activity> Activity = [];
     /// <summary>True while the node looks through old blocks for coins of a restored wallet.</summary>
     public bool Searching = true;

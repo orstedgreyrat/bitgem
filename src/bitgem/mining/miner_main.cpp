@@ -11,6 +11,7 @@
 //   pause
 // It writes one answer per line:
 //   prepare <percent>            fills the memory, at the start and when the weekly key changes
+//   pages <1 when the memory is in large pages, which is faster, else 0>
 //   ready
 //   hashes <count since start> <a nonce just tried> <the top 64 bits of its result, hex>   twice a second
 //   found <id> <nonce> <hashRandomX, hex in the order of the header> <commitment, 64 hex digits>
@@ -84,6 +85,7 @@ std::atomic<uint64_t> g_sample_result{0};
 randomx_dataset* g_dataset{nullptr};
 randomx_cache* g_cache{nullptr}; //!< Only with --light, instead of the dataset.
 bool g_light{false};
+bool g_large{false}; //!< The dataset is in large pages (2 MB). Needs the right to lock pages in memory, or huge pages on Linux.
 
 std::shared_ptr<const Job> CurrentJob()
 {
@@ -102,7 +104,9 @@ randomx_vm* MakeVM()
 {
     const int flags{randomx_get_flags() | RANDOMX_FLAG_V2 | (g_light ? 0 : RANDOMX_FLAG_FULL_MEM)};
     // SECURE: generated code is never writable and executable at once.
-    randomx_vm* vm{randomx_create_vm(static_cast<randomx_flags>(flags | RANDOMX_FLAG_SECURE), g_cache, g_dataset)};
+    randomx_vm* vm{nullptr};
+    if (g_large) vm = randomx_create_vm(static_cast<randomx_flags>(flags | RANDOMX_FLAG_SECURE | RANDOMX_FLAG_LARGE_PAGES), g_cache, g_dataset);
+    if (!vm) vm = randomx_create_vm(static_cast<randomx_flags>(flags | RANDOMX_FLAG_SECURE), g_cache, g_dataset);
     if (!vm) vm = randomx_create_vm(static_cast<randomx_flags>(flags & ~RANDOMX_FLAG_JIT), g_cache, g_dataset);
     return vm;
 }
@@ -185,7 +189,11 @@ bool Prepare(const uint256& key)
         return true;
     }
     if (!g_dataset) {
-        if (EnoughMemory()) g_dataset = randomx_alloc_dataset(RANDOMX_FLAG_DEFAULT);
+        if (EnoughMemory()) {
+            g_dataset = randomx_alloc_dataset(RANDOMX_FLAG_LARGE_PAGES);
+            g_large = g_dataset != nullptr;
+            if (!g_dataset) g_dataset = randomx_alloc_dataset(RANDOMX_FLAG_DEFAULT);
+        }
         if (!g_dataset) { Say("error Mining needs 2.5 GB of free memory. Close some other programs and try again.\n"); return false; }
     }
     const int flags{randomx_get_flags() & (RANDOMX_FLAG_JIT | RANDOMX_FLAG_ARGON2)};
@@ -205,6 +213,7 @@ bool Prepare(const uint256& key)
     });
     for (auto& w : workers) w.join();
     randomx_release_cache(cache);
+    Say("pages %d\n", g_large ? 1 : 0);
     Say("ready\n");
     return true;
 }

@@ -22,6 +22,11 @@ static class MinerTests
         var net = Network.Test;
         Node NewNode() => new(Path.Combine(bin, "bitgemd" + Exe), Path.Combine(root, "node"), net);
         var (node, battery) = (NewNode(), false);
+        // A chain of its own from the first block, not the test network on the internet.
+        Directory.CreateDirectory(Path.Combine(root, "node"));
+        File.WriteAllText(Path.Combine(root, "node", "bitgem.conf"), "networkactive=0\n");
+        // Somebody may mine on this computer meanwhile.
+        var others = Process.GetProcessesByName("bitgem-miner").Select(p => p.Id).ToHashSet();
         var file = Path.Combine(root, "miner.json");
         var m = new MiningService(node, net, Path.Combine(bin, "bitgem-miner" + Exe), file, () => false, () => battery);
         try
@@ -42,7 +47,7 @@ static class MinerTests
             var b = m.Blocks[0];
             var block = await node.CallAsync("getblock", b.Hash, 2);
             var paid = block.GetProperty("tx")[0].GetProperty("vout")[0];
-            Check($"it pays 72.53257371 GEM to the address: {paid.GetProperty("value")}", Amount.FromGem(paid.GetProperty("value").GetDecimal()) == b.Reward && b.Reward == 72_53257371 && paid.GetProperty("scriptPubKey").GetProperty("hex").GetString() == "5220" + Convert.ToHexStringLower(hash));
+            Check($"it pays 65.27931634 GEM to the address: {paid.GetProperty("value")}", Amount.FromGem(paid.GetProperty("value").GetDecimal()) == b.Reward && b.Reward == 65_27931634 && paid.GetProperty("scriptPubKey").GetProperty("hex").GetString() == "5220" + Convert.ToHexStringLower(hash));
             Check($"speed is measured: {m.Speed:N0} hashes a second", await Until(() => m.Speed > 1000, 6));
             m.SetThreads(MineMode.Alone, 4);
             var fast = m.Speed;
@@ -66,7 +71,7 @@ static class MinerTests
             Check("when that app closes, mining starts a node of its own", await Until(() => node.Own && m.State == MiningState.Mining, 10));
 
             m.Stop();
-            Check("stopping ends the engine", await Until(() => Process.GetProcessesByName("bitgem-miner").Length == 0, 4) && m.State == MiningState.Off);
+            Check("stopping ends the engine", await Until(() => Process.GetProcessesByName("bitgem-miner").All(p => others.Contains(p.Id)), 4) && m.State == MiningState.Off);
             Check("the found blocks are remembered", new MiningService(node, net, "", file, () => false, () => false).Blocks.Count == m.Blocks.Count);
             await m.CloseAsync();
             Check("the node stops too", !node.InUse);

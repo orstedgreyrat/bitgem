@@ -98,7 +98,7 @@ public partial class LockPage : UserControl
         {
             await App.Vps.ConnectAsync(Server.Text ?? "", User.Text ?? "", ServerPassword.Password, KeyFile.Text ?? "", t => Dispatcher.BeginInvoke(() => { if (_connecting is not null) ConnectButton.Content = t; }), stop.Token);
             (Server.Text, User.Text, KeyFile.Text) = ("", App.Vps.Data.OwnKey ? App.Vps.KeyUser : "root", "");
-        ShowKey();
+            ShowKey();
             ServerPassword.Clear();
         }
         catch (OperationCanceledException) { }
@@ -125,7 +125,10 @@ public partial class LockPage : UserControl
 
     private void UserChanged(object sender, TextChangedEventArgs e) { if (KeyPart is { IsVisible: true }) OwnKeyText.Text = App.Vps.KeyFor(User.Text ?? "") ?? ""; }
     private async void CreateKey(object sender, RoutedEventArgs e) => await MakeKeyAsync(false);
-    private async void NewKey(object sender, RoutedEventArgs e) => await MakeKeyAsync(true);
+    private async void NewKey(object sender, RoutedEventArgs e)
+    {
+        if (await Host.AskAsync("Make a new SSH key?", "The key that is shown now is replaced and cannot be brought back. A server that has it refuses this app until you paste the new key there.", "Make a new key")) await MakeKeyAsync(true);
+    }
 
     internal async Task MakeKeyAsync(bool another)
     {
@@ -147,7 +150,17 @@ public partial class LockPage : UserControl
 
     private async void CopyKey(object sender, RoutedEventArgs e)
     {
-        try { Clipboard.SetText(OwnKeyText.Text); } catch (System.Runtime.InteropServices.ExternalException) { return; }
+        ServerError.Text = "";
+        try { Clipboard.SetText(OwnKeyText.Text); }
+        catch (System.Runtime.InteropServices.ExternalException)
+        {
+            // Another program holds the clipboard.
+            OwnKeyText.Focus();
+            OwnKeyText.SelectAll();
+            ServerError.Text = "Windows did not let the app copy the key. Press Copy again, or press Ctrl+C now: the key is selected.";
+            ServerError.BringIntoView();
+            return;
+        }
         try { App.Vps.KeepUser(User.Text ?? ""); } catch (Exception x) when (x is IOException or UnauthorizedAccessException) { }
         CopyKeyButton.Content = "Copied";
         await Task.Delay(1500);

@@ -289,6 +289,8 @@ static class PoolTests
     private static async Task RunAsync(string bin, string root)
     {
         if (Directory.Exists(root)) throw new Exception($"The test folder still exists: {root}");
+        // Somebody may mine on this computer meanwhile.
+        var others = Process.GetProcessesByName("bitgem-miner").Select(p => p.Id).ToHashSet();
         var net = Network.Local;
         // Light engines do about 60 hashes a second for each thread: a share every second and a block about every 6 s.
         var rules = new PoolRules(ShareSeconds: 1, Window: 60, StartSpeed: 400);
@@ -337,7 +339,7 @@ static class PoolTests
             foreach (var m in miners.AsEnumerable().Reverse()) { try { await m.CloseAsync(); } catch (Exception) { } m.Dispose(); }
             foreach (var n in nodes) { try { if (n.Own) await n.StopAsync(); } catch (Exception) { } n.Dispose(); }
         }
-        Check("the engines stop", await Until(() => Process.GetProcessesByName("bitgem-miner").Length == 0, 5));
+        Check("the engines stop", await Until(() => Process.GetProcessesByName("bitgem-miner").All(p => others.Contains(p.Id)), 5));
         Directory.Delete(root, true);
     }
 }

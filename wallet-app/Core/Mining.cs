@@ -110,6 +110,8 @@ public sealed class MiningEngine : IDisposable
     private readonly Process _process;
     private volatile string? _problem;
     public bool Ready { get; private set; }
+    /// <summary>The 2 GB of memory are in large pages, which mines faster. Windows and Linux give them only to who may have them.</summary>
+    public bool LargePages { get; private set; }
     public int Percent { get; private set; }
     public long Hashes { get; private set; }
     /// <summary>A nonce that was just tried and the top of its result, only to show the work.</summary>
@@ -135,6 +137,7 @@ public sealed class MiningEngine : IDisposable
         switch (p[0])
         {
             case "prepare": (Ready, Percent) = (false, Math.Max(Percent, int.Parse(p[1]))); return;
+            case "pages": LargePages = p[1] == "1"; return;
             case "ready": (Ready, Percent) = (true, 0); break;
             case "hashes": Hashes = long.Parse(p[1]); if (p.Length > 3) Sample = (uint.Parse(p[2]), p[3]); return;
             case "found": Found.Enqueue((p[1], uint.Parse(p[2]), Convert.FromHexString(p[3]), BlockDraft.Number(p[4]))); break;
@@ -174,6 +177,8 @@ public sealed class MinedBlock
     public string Hash { get; set; } = "";
     public int Height { get; set; }
     public long Reward { get; set; }
+    /// <summary>The network it was found on, "main" or "test"; null in files from before the main network.</summary>
+    public string? Net { get; set; }
     /// <summary>-1: another block won. 0: the node does not know it.</summary>
     public int Confirmations { get; set; }
     /// <summary>A block of the pool: Reward is the part of this member.</summary>
@@ -420,7 +425,12 @@ public sealed partial class MiningService : IDisposable
         List<string> fixedOnes = [.. Data.PoolPeers], others = [.. _pool?.KnownHosts ?? [], .. Board.Open.SelectMany(o => Board.HostsOf(o.Offer.Tag))];
         if (!_net.Practice)
             foreach (var n in (await _node.CallAsync("getpeerinfo")).EnumerateArray())
-                if (System.Net.IPEndPoint.TryParse(n.GetProperty("addr").GetString() ?? "", out var ep)) others.Add(PoolService.Key(ep.Address, PoolRules.PortOf(_net)));
+            {
+                var addr = n.GetProperty("addr").GetString() ?? "";
+                if (System.Net.IPEndPoint.TryParse(addr, out var ep)) others.Add(PoolService.Key(ep.Address, PoolRules.PortOf(_net)));
+                // The node names the meeting point by its name, not by its address.
+                else if (_net.MeetingPoint is { } first && addr.Split(':')[0].Equals(first, StringComparison.OrdinalIgnoreCase)) fixedOnes.Add($"{first}:{PoolRules.PortOf(_net)}");
+            }
         var ask = fixedOnes.Concat(others.Distinct().Where(a => PoolService.Acceptable(a, _net)).OrderBy(_ => Random.Shared.Next())).Distinct().Take(8).ToList();
         var (serves, port, tor) = (_pool?.Rules.Tag ?? "", _pool?.Port ?? 0, !_net.Practice && _tor());
         Board.Serving = serves;
@@ -611,8 +621,8 @@ public sealed partial class MiningService : IDisposable
     public static string Format(LogLine l) => $"{l.At:yyyy-MM-dd HH:mm:ss}  {l.Text}";
     private void Wake() { try { _signal.Release(); } catch (SemaphoreFullException) { } }
 
-    /// <summary>Blocks that were found, the newest first.</summary>
-    public List<MinedBlock> Blocks { get { lock (_lock) return [.. Data.Blocks.AsEnumerable().Reverse()]; } }
+    /// <summary>Blocks that were found on this network, the newest first. An old entry without a network that the node does not know is of another one.</summary>
+    public List<MinedBlock> Blocks { get { lock (_lock) return [.. Data.Blocks.Where(b => b.Net == _net.Chain || b.Net is null && b.Confirmations != 0).Reverse()]; } }
 
     private async Task LoopAsync()
     {
@@ -759,7 +769,8 @@ public sealed partial class MiningService : IDisposable
             Work = Math.Pow(2, 256) / ((double)job + 1);
             Reward = _draft.Reward;
             if (_draft.Height != _loggedHeight) { _loggedHeight = _draft.Height; Write($"Working on block {_draft.Height:N0} · target {Top(target)}…" + (_draft.Info is { } i ? $" · share target {Top(i.Target)}…" : "")); }
-            if (!_net.Practice) NetworkSpeed = (await _node.CallAsync("getnetworkhashps", 60)).GetDouble();
+            // In the first hours not from block 0, whose time says nothing about mining.
+            if (!_net.Practice) NetworkSpeed = (await _node.CallAsync("getnetworkhashps", Math.Clamp(_draft.Height - 2, 1, 60))).GetDouble();
         }
         if (!_wanted) return;
         Problem = null;
@@ -770,7 +781,7 @@ public sealed partial class MiningService : IDisposable
             State = MiningState.Preparing;
             return;
         }
-        if (_preparing) { _preparing = false; Write($"Dataset ready in {_prepareClock.Elapsed.TotalSeconds:0.0} s"); _speedLoggedAt = now; }
+        if (_preparing) { _preparing = false; Write($"Dataset ready in {_prepareClock.Elapsed.TotalSeconds:0.0} s" + (_engine.LargePages ? " · large pages, faster" : " · normal pages")); _speedLoggedAt = now; }
         State = MiningState.Mining;
         _mined.Start();
         _rates.Enqueue((now, _engine.Hashes));
@@ -804,7 +815,7 @@ public sealed partial class MiningService : IDisposable
         // Anything but an empty answer: somebody else was faster, or the block is not valid.
         if (answer.ValueKind == JsonValueKind.String) { LastRefusal = answer.GetString(); Write($"The node did not take block {d.Height:N0}: {LastRefusal}"); return; }
         Write($"Node accepted block {d.Height:N0} · +{Amount.Short(d.Reward - d.Proof)} GEM", true);
-        lock (_lock) Data.Blocks.Add(new() { Hash = hash, Height = d.Height, Reward = d.Reward - d.Proof, Confirmations = 1, For = Mode });
+        lock (_lock) Data.Blocks.Add(new() { Net = _net.Chain, Hash = hash, Height = d.Height, Reward = d.Reward - d.Proof, Confirmations = 1, For = Mode });
         Save();
     }
     /// <summary>New work for every phone that mines through this member: the same block, with the share paying the phone.</summary>
@@ -860,7 +871,7 @@ public sealed partial class MiningService : IDisposable
             lock (_lock)
             {
                 if (Data.Blocks.Any(x => x.Hash == b.Share.Id)) continue;
-                if (b.Mine > 0) Data.Blocks.Add(new() { Hash = b.Share.Id, Height = height, Reward = b.Mine, Confirmations = 1, Pool = true, For = b.For });
+                if (b.Mine > 0) Data.Blocks.Add(new() { Net = _net.Chain, Hash = b.Share.Id, Height = height, Reward = b.Mine, Confirmations = 1, Pool = true, For = b.For });
             }
             Write(b.Mine > 0 ? $"Pool found block {height:N0} · you get {Amount.Short(b.Mine)} GEM" : $"Pool found block {height:N0}", b.Mine > 0);
             Save();
@@ -873,12 +884,15 @@ public sealed partial class MiningService : IDisposable
     private async Task CheckBlocksAsync()
     {
         Height = (await _node.CallAsync("getblockcount")).GetInt32();
+        List<MinedBlock> all;
+        lock (_lock) all = [.. Data.Blocks.Where(b => b.Net is null || b.Net == _net.Chain)];
         // Deep blocks do not change any more.
-        foreach (var b in Blocks.Where(b => b.Confirmations <= 110))
+        foreach (var b in all.Where(b => b.Confirmations <= 110))
             try
             {
                 var before = b.Confirmations;
                 b.Confirmations = (await _node.CallAsync("getblockheader", b.Hash)).GetProperty("confirmations").GetInt32();
+                b.Net = _net.Chain; // the node knows it
                 if (before > 0 && b.Confirmations < 0) Write($"Another block {b.Height:N0} won, this one does not count");
             }
             catch (RpcException e) when (e.Code == -5) { b.Confirmations = 0; }
