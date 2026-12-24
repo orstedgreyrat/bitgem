@@ -1,0 +1,18 @@
+<UserControl x:Class="Bitgem.Wallet.App.Pages.ReceivePage" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:l="clr-namespace:Bitgem.Wallet.App">
+    <ScrollViewer VerticalScrollBarVisibility="Auto" Focusable="False"><StackPanel Margin="34,26,34,30">
+        <TextBlock x:Name="Heading" Style="{StaticResource H1}" />
+        <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="280" /><ColumnDefinition Width="30" /><ColumnDefinition /></Grid.ColumnDefinitions>
+            <Border Style="{StaticResource Box}" Background="White" Padding="0" Height="280" VerticalAlignment="Top"><l:QrView x:Name="Qr" Width="264" Height="264" AutomationProperties.Name="QR code of the address" /></Border>
+            <StackPanel Grid.Column="2">
+                <TextBlock Text="Coin and network" Style="{StaticResource Label}" />
+                <Button x:Name="Pick" Style="{StaticResource CoinField}" Margin="0,0,0,18" />
+                <TextBlock x:Name="Title" Text="Your new Bitgem address" Style="{StaticResource Label}" />
+                <Border Style="{StaticResource Box}" Padding="16,14"><TextBox x:Name="Address" AutomationProperties.Name="Address" Style="{StaticResource Copyable}" FontSize="15" /></Border>
+                <StackPanel Orientation="Horizontal" Margin="0,16,0,0"><Button x:Name="CopyButton" Style="{StaticResource Primary}" Margin="0,0,10,0" Click="Copy" /><Button x:Name="NewAddress" Content="New address" Click="Next" /></StackPanel>
+                <TextBlock x:Name="Error" Style="{StaticResource Error}" Text="" Margin="0,14,0,0" />
+                <Border Background="{DynamicResource WarnBg}" CornerRadius="8" Padding="16,10" Margin="0,18,0,0"><TextBlock x:Name="WarningText" Foreground="{DynamicResource Warn}" TextWrapping="Wrap" /></Border>
+                <TextBlock x:Name="Advice" Foreground="{DynamicResource Mute}" TextWrapping="Wrap" HorizontalAlignment="Left" Margin="0,16,0,0" Text="Use a new address for every payment. Your old addresses keep working, but new ones make it harder for others to link your payments." />
+            </StackPanel>
+        </Grid>
+    </StackPanel></ScrollViewer>
+</UserControl>

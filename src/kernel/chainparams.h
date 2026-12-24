@@ -16,6 +16,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -155,6 +156,13 @@ public:
      */
     struct RegTestOptions {
         DeploymentOptions dep_opts{};
+        bool randomx{true};
+        bool quantum_safe_outputs{true};
+        int finality_height{std::numeric_limits<int>::max()};
+        int64_t finality_start_tickets{1000};
+        int fast_height{std::numeric_limits<int>::max()};
+        int balance_list_interval{8640};
+        int keep_blocks{105120};
         bool fastprune{false};
         bool enforce_bip94{false};
     };

@@ -1,0 +1,6 @@
+<UserControl x:Class="Bitgem.Wallet.App.Pages.WalletsPage" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:l="clr-namespace:Bitgem.Wallet.App">
+    <DockPanel Margin="34,26,18,10">
+        <DockPanel DockPanel.Dock="Top" Margin="0,0,16,20"><Button DockPanel.Dock="Right" Content="Restore or import" Click="Restore" /><TextBlock Text="Your wallets" Style="{StaticResource H1}" Margin="0" VerticalAlignment="Center" /></DockPanel>
+        <ScrollViewer VerticalScrollBarVisibility="Auto" Focusable="False"><UniformGrid x:Name="Tiles" Columns="3" VerticalAlignment="Top" /></ScrollViewer>
+    </DockPanel>
+</UserControl>

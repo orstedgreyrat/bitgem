@@ -8,6 +8,8 @@
 
 #include <arith_uint256.h>
 #include <attributes.h>
+#include <bitgem/consensus/balances.h>
+#include <bitgem/finality/finality.h>
 #include <chain.h>
 #include <checkqueue.h>
 #include <coins.h>
@@ -103,6 +105,26 @@ enum class SynchronizationState {
 extern const std::vector<std::string> CHECKLEVEL_DOC;
 
 CAmount GetBlockSubsidy(int nHeight, const Consensus::Params& consensusParams);
+/** What the miner may take of the subsidy: all of it, less the seal's share once final blocks are in the rules. */
+CAmount GetMinerSubsidy(int nHeight, const Consensus::Params& consensusParams);
+/** GEM created by the schedule up to and including this height. */
+CAmount GetMinedSupply(int nHeight, const Consensus::Params& params);
+/** Reward of the tickets and bonds a transaction spends, by the ledger at the tip. */
+CAmount FinalityRewardAtTip(const CTransaction& tx) EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
+/** Whether the next block may spend these inputs: no bond that is not redeemed, or not long enough ago. */
+bool BondsMayBeSpentAtTip(const CTransaction& tx) EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
+/** The validators' rewards that the block after `prev` pays in its settlement. Nothing when the ledger cannot be read. */
+std::optional<std::vector<std::pair<uint256, CAmount>>> StakePayoutsAfter(const CBlockIndex* prev, const node::BlockManager& blockman, const Consensus::Params& params) EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
+/** A copy of the finality ledger at the tip, for RPC. */
+std::optional<gemfinal::Ledger> FinalityLedgerAtTip() EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
+class Chainstate;
+class ChainstateManager;
+/** Bring the account state of the contracts back to the chain tip after a crash. False if it cannot. */
+bool AlignAccounts(Chainstate& chainstate) EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
+/** The commitment to the balances after this block (a list base), computed once and saved as the monthly list (bitgem/consensus/balances.h). The block must be the tip. */
+std::optional<uint256> GetBalanceCommitment(Chainstate& chainstate, const CBlockIndex* base) EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
+/** Where the balance lists are saved. */
+fs::path BalanceListDir(const ChainstateManager& chainman);
 
 bool FatalError(kernel::Notifications& notifications, BlockValidationState& state, const bilingual_str& message);
 
@@ -1115,6 +1137,14 @@ public:
     //! - Wait for our headers chain to include the base block of the snapshot.
     //! - "Fast forward" the tip of the new chainstate to the base of the snapshot.
     //! - Construct the new Chainstate and add it to m_chainstates.
+    /**
+     * Bitgem: start the chain of a new node from a monthly balance list, already
+     * checked against the commitment in the block after its base. The coins and
+     * the finality ledger come from the list; the blocks before it are treated as
+     * pruned (bitgem/consensus/balances.h).
+     */
+    [[nodiscard]] util::Result<void> LoadBalanceList(const fs::path& path, const gembal::ListInfo& info) EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
+
     [[nodiscard]] util::Result<CBlockIndex*> ActivateSnapshot(
         AutoFile& coins_file, const node::SnapshotMetadata& metadata, bool in_memory);
 

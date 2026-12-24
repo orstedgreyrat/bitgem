@@ -5,6 +5,8 @@
 
 #include <script/interpreter.h>
 
+#include <bitgem/crypto/mldsa.h>
+
 #include <crypto/ripemd160.h>
 #include <crypto/sha1.h>
 #include <crypto/sha256.h>
@@ -354,6 +356,26 @@ static bool EvalChecksigPreTapscript(const valtype& vchSig, const valtype& vchPu
     return true;
 }
 
+/** Bitgem: OP_CHECKSIG, OP_CHECKSIGVERIFY and OP_CHECKSIGADD in a witness v3 script. Like tapscript, but the
+ *  only key type is an ML-DSA-44 public key; any other size fails the script. */
+static bool EvalChecksigMLDSAScript(const valtype& sig, const valtype& pubkey, ScriptExecutionData& execdata, const BaseSignatureChecker& checker, SigVersion sigversion, ScriptError* serror, bool& success)
+{
+    assert(sigversion == SigVersion::WITNESS_V3_MLDSA_SCRIPT);
+    success = !sig.empty();
+    if (success) {
+        assert(execdata.m_validation_weight_left_init);
+        execdata.m_validation_weight_left -= VALIDATION_WEIGHT_PER_MLDSA_SIGOP;
+        if (execdata.m_validation_weight_left < 0) {
+            return set_error(serror, SCRIPT_ERR_TAPSCRIPT_VALIDATION_WEIGHT);
+        }
+    }
+    if (pubkey.size() != mldsa44::PUBLIC_KEY_SIZE) return set_error(serror, SCRIPT_ERR_MLDSA_PUBKEY_SIZE);
+    if (success && !checker.CheckMLDSASignature(sig, pubkey, sigversion, execdata, serror)) {
+        return false; // serror is set
+    }
+    return true;
+}
+
 static bool EvalChecksigTapscript(const valtype& sig, const valtype& pubkey, ScriptExecutionData& execdata, script_verify_flags flags, const BaseSignatureChecker& checker, SigVersion sigversion, ScriptError* serror, bool& success)
 {
     assert(sigversion == SigVersion::TAPSCRIPT);
@@ -407,8 +429,11 @@ static bool EvalChecksig(const valtype& sig, const valtype& pubkey, CScript::con
         return EvalChecksigPreTapscript(sig, pubkey, pbegincodehash, pend, flags, checker, sigversion, serror, success);
     case SigVersion::TAPSCRIPT:
         return EvalChecksigTapscript(sig, pubkey, execdata, flags, checker, sigversion, serror, success);
+    case SigVersion::WITNESS_V3_MLDSA_SCRIPT:
+        return EvalChecksigMLDSAScript(sig, pubkey, execdata, checker, sigversion, serror, success);
     case SigVersion::TAPROOT:
-        // Key path spending in Taproot has no script, so this is unreachable.
+    case SigVersion::WITNESS_V2_MLDSA:
+        // Key path spending in Taproot, and Bitgem ML-DSA spends, have no script, so this is unreachable.
         break;
     }
     assert(false);
@@ -425,7 +450,7 @@ bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& 
     static const valtype vchTrue(1, 1);
 
     // sigversion cannot be TAPROOT here, as it admits no script execution.
-    assert(sigversion == SigVersion::BASE || sigversion == SigVersion::WITNESS_V0 || sigversion == SigVersion::TAPSCRIPT);
+    assert(sigversion == SigVersion::BASE || sigversion == SigVersion::WITNESS_V0 || sigversion == SigVersion::TAPSCRIPT || sigversion == SigVersion::WITNESS_V3_MLDSA_SCRIPT);
 
     CScript::const_iterator pc = script.begin();
     CScript::const_iterator pend = script.end();
@@ -621,7 +646,7 @@ bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& 
                             return set_error(serror, SCRIPT_ERR_INVALID_STACK_OPERATION);
                         valtype& vch = stacktop(-1);
                         // Tapscript requires minimal IF/NOTIF inputs as a consensus rule.
-                        if (sigversion == SigVersion::TAPSCRIPT) {
+                        if (sigversion == SigVersion::TAPSCRIPT || sigversion == SigVersion::WITNESS_V3_MLDSA_SCRIPT) {
                             // The input argument to the OP_IF and OP_NOTIF opcodes must be either
                             // exactly 0 (the empty vector) or exactly 1 (the one-byte vector with value 1).
                             if (vch.size() > 1 || (vch.size() == 1 && vch[0] != 1)) {
@@ -1115,7 +1140,7 @@ bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& 
                 case OP_CHECKMULTISIG:
                 case OP_CHECKMULTISIGVERIFY:
                 {
-                    if (sigversion == SigVersion::TAPSCRIPT) return set_error(serror, SCRIPT_ERR_TAPSCRIPT_CHECKMULTISIG);
+                    if (sigversion == SigVersion::TAPSCRIPT || sigversion == SigVersion::WITNESS_V3_MLDSA_SCRIPT) return set_error(serror, SCRIPT_ERR_TAPSCRIPT_CHECKMULTISIG);
 
                     // ([sig ...] num_of_signatures [pubkey ...] num_of_pubkeys -- bool)
 
@@ -1426,7 +1451,8 @@ void PrecomputedTransactionData::Init(const T& txTo, std::vector<CTxOut>&& spent
     for (size_t inpos = 0; inpos < txTo.vin.size() && !(uses_bip143_segwit && uses_bip341_taproot); ++inpos) {
         if (!txTo.vin[inpos].scriptWitness.empty()) {
             if (m_spent_outputs_ready && m_spent_outputs[inpos].scriptPubKey.size() == 2 + WITNESS_V1_TAPROOT_SIZE &&
-                m_spent_outputs[inpos].scriptPubKey[0] == OP_1) {
+                (m_spent_outputs[inpos].scriptPubKey[0] == OP_1 || m_spent_outputs[inpos].scriptPubKey[0] == OP_2 || m_spent_outputs[inpos].scriptPubKey[0] == OP_3)) {
+                // Bitgem: ML-DSA spends (OP_2 and OP_3, 32 bytes) use the same precomputed data.
                 // Treat every witness-bearing spend with 34-byte scriptPubKey that starts with OP_1 as a Taproot
                 // spend. This only works if spent_outputs was provided as well, but if it wasn't, actual validation
                 // will fail anyway. Note that this branch may trigger for scriptPubKeys that aren't actually segwit
@@ -1474,6 +1500,7 @@ template PrecomputedTransactionData::PrecomputedTransactionData(const CTransacti
 template PrecomputedTransactionData::PrecomputedTransactionData(const CMutableTransaction& txTo);
 
 const HashWriter HASHER_TAPSIGHASH{TaggedHash("TapSighash")};
+const HashWriter HASHER_MLDSASIGHASH{TaggedHash("Bitgem/MLDSASighash")};
 const HashWriter HASHER_TAPLEAF{TaggedHash("TapLeaf")};
 const HashWriter HASHER_TAPBRANCH{TaggedHash("TapBranch")};
 
@@ -1498,6 +1525,15 @@ bool SignatureHashSchnorr(uint256& hash_out, ScriptExecutionData& execdata, cons
         ext_flag = 0;
         // key_version is not used and left uninitialized.
         break;
+    case SigVersion::WITNESS_V2_MLDSA:
+        // Like a Taproot key path spend, with its own tag.
+        ext_flag = 0;
+        break;
+    case SigVersion::WITNESS_V3_MLDSA_SCRIPT:
+        // Like a tapscript spend, with its own tag. The "leaf hash" is the witness program, the SHA256 of the script.
+        ext_flag = 1;
+        key_version = 0;
+        break;
     case SigVersion::TAPSCRIPT:
         ext_flag = 1;
         // key_version must be 0 for now, representing the current version of
@@ -1514,7 +1550,7 @@ bool SignatureHashSchnorr(uint256& hash_out, ScriptExecutionData& execdata, cons
         return HandleMissingData(mdb);
     }
 
-    HashWriter ss{HASHER_TAPSIGHASH};
+    HashWriter ss{sigversion == SigVersion::WITNESS_V2_MLDSA || sigversion == SigVersion::WITNESS_V3_MLDSA_SCRIPT ? HASHER_MLDSASIGHASH : HASHER_TAPSIGHASH};
 
     // Epoch
     static constexpr uint8_t EPOCH = 0;
@@ -1566,8 +1602,8 @@ bool SignatureHashSchnorr(uint256& hash_out, ScriptExecutionData& execdata, cons
         ss << execdata.m_output_hash.value();
     }
 
-    // Additional data for BIP 342 signatures
-    if (sigversion == SigVersion::TAPSCRIPT) {
+    // Additional data for BIP 342 signatures (and Bitgem witness v3 scripts)
+    if (sigversion == SigVersion::TAPSCRIPT || sigversion == SigVersion::WITNESS_V3_MLDSA_SCRIPT) {
         assert(execdata.m_tapleaf_hash_init);
         ss << execdata.m_tapleaf_hash;
         ss << key_version;
@@ -1760,6 +1796,26 @@ bool GenericTransactionSignatureChecker<T>::CheckSchnorrSignature(std::span<cons
 }
 
 template <class T>
+bool GenericTransactionSignatureChecker<T>::CheckMLDSASignature(std::span<const unsigned char> sig, std::span<const unsigned char> pubkey, SigVersion sigversion, ScriptExecutionData& execdata, ScriptError* serror) const
+{
+    assert(sigversion == SigVersion::WITNESS_V2_MLDSA || sigversion == SigVersion::WITNESS_V3_MLDSA_SCRIPT);
+    // Like BIP 341: the hash type byte is optional, and SIGHASH_DEFAULT must not be written out.
+    if (sig.size() != mldsa44::SIGNATURE_SIZE && sig.size() != mldsa44::SIGNATURE_SIZE + 1) return set_error(serror, SCRIPT_ERR_MLDSA_SIG_SIZE);
+    uint8_t hashtype = SIGHASH_DEFAULT;
+    if (sig.size() == mldsa44::SIGNATURE_SIZE + 1) {
+        hashtype = SpanPopBack(sig);
+        if (hashtype == SIGHASH_DEFAULT) return set_error(serror, SCRIPT_ERR_MLDSA_SIG_HASHTYPE);
+    }
+    uint256 sighash;
+    if (!this->txdata) return HandleMissingData(m_mdb);
+    if (!SignatureHashSchnorr(sighash, execdata, *txTo, nIn, hashtype, sigversion, *this->txdata, m_mdb)) {
+        return set_error(serror, SCRIPT_ERR_MLDSA_SIG_HASHTYPE);
+    }
+    if (!mldsa44::Verify(sig, sighash, pubkey)) return set_error(serror, SCRIPT_ERR_MLDSA_SIG);
+    return true;
+}
+
+template <class T>
 bool GenericTransactionSignatureChecker<T>::CheckLockTime(const CScriptNum& nLockTime) const
 {
     // There are two kinds of nLockTime: lock-by-blockheight
@@ -1851,7 +1907,8 @@ template class GenericTransactionSignatureChecker<CMutableTransaction>;
  *  (stack) as its initial stack. */
 static bool ExecuteWitnessScript(std::vector<valtype> stack, const CScript& exec_script, script_verify_flags flags, SigVersion sigversion, const BaseSignatureChecker& checker, ScriptExecutionData& execdata, ScriptError* serror)
 {
-    if (sigversion == SigVersion::TAPSCRIPT) {
+    const bool tapscript_rules{sigversion == SigVersion::TAPSCRIPT || sigversion == SigVersion::WITNESS_V3_MLDSA_SCRIPT};
+    if (tapscript_rules) {
         // OP_SUCCESSx processing overrides everything, including stack element size limits
         CScript::const_iterator pc = exec_script.begin();
         while (pc < exec_script.end()) {
@@ -1873,9 +1930,11 @@ static bool ExecuteWitnessScript(std::vector<valtype> stack, const CScript& exec
         if (stack.size() > MAX_STACK_SIZE) return set_error(serror, SCRIPT_ERR_STACK_SIZE);
     }
 
-    // Disallow stack item size > MAX_SCRIPT_ELEMENT_SIZE in witness stack
+    // Disallow stack item size > MAX_SCRIPT_ELEMENT_SIZE in witness stack.
+    // Bitgem: witness v3 scripts take ML-DSA-44 signatures and public keys, so their items may be larger.
+    const size_t max_item_size{sigversion == SigVersion::WITNESS_V3_MLDSA_SCRIPT ? MAX_MLDSA_SCRIPT_STACK_ITEM_SIZE : MAX_SCRIPT_ELEMENT_SIZE};
     for (const valtype& elem : stack) {
-        if (elem.size() > MAX_SCRIPT_ELEMENT_SIZE) return set_error(serror, SCRIPT_ERR_PUSH_SIZE);
+        if (elem.size() > max_item_size) return set_error(serror, SCRIPT_ERR_PUSH_SIZE);
     }
 
     // Run the script interpreter.
@@ -2014,6 +2073,42 @@ static bool VerifyWitnessProgram(const CScriptWitness& witness, int witversion, 
             }
             return set_success(serror);
         }
+    } else if (witversion == 2 && program.size() == WITNESS_V2_MLDSA_SIZE && !is_p2sh) {
+        // Bitgem: pay to ML-DSA-44 key hash. The witness is <signature> <public key>,
+        // and the program is the SHA256 of the public key. A third item is the data of a
+        // contract call (bitgem/evm/calls.h): the signature covers it as it covers a Taproot
+        // annex, so nobody can change the call on its way. Which inputs may carry one is a
+        // rule of calls, checked with the block.
+        if (!(flags & SCRIPT_VERIFY_MLDSA)) return set_success(serror);
+        if (stack.size() != 2 && stack.size() != 3) return set_error(serror, SCRIPT_ERR_WITNESS_PROGRAM_MISMATCH);
+        const auto& pubkey{stack[1]};
+        if (pubkey.size() != mldsa44::PUBLIC_KEY_SIZE) return set_error(serror, SCRIPT_ERR_WITNESS_PROGRAM_MISMATCH);
+        uint256 key_hash;
+        CSHA256().Write(pubkey.data(), pubkey.size()).Finalize(key_hash.begin());
+        if (memcmp(key_hash.begin(), program.data(), WITNESS_V2_MLDSA_SIZE)) return set_error(serror, SCRIPT_ERR_WITNESS_PROGRAM_MISMATCH);
+        execdata.m_annex_init = true;
+        execdata.m_annex_present = stack.size() == 3;
+        if (execdata.m_annex_present) execdata.m_annex_hash = (HashWriter{} << stack[2]).GetSHA256();
+        if (!checker.CheckMLDSASignature(stack[0], pubkey, SigVersion::WITNESS_V2_MLDSA, execdata, serror)) return false;
+        return set_success(serror);
+    } else if (witversion == 3 && program.size() == WITNESS_V3_MLDSA_SCRIPT_SIZE && !is_p2sh) {
+        // Bitgem: pay to the SHA256 of a script that checks ML-DSA-44 signatures (atomic swaps, several
+        // signatures, time locks). The witness is <items...> <script>. The script runs under tapscript
+        // rules (BIP 342), with ML-DSA-44 keys in place of 32-byte Schnorr keys; see docs/SWAP.md.
+        if (!(flags & SCRIPT_VERIFY_MLDSA)) return set_success(serror);
+        if (stack.size() == 0) return set_error(serror, SCRIPT_ERR_WITNESS_PROGRAM_WITNESS_EMPTY);
+        const valtype script_bytes = pop();
+        exec_script = CScript(script_bytes.begin(), script_bytes.end());
+        uint256 script_hash;
+        CSHA256().Write(exec_script.data(), exec_script.size()).Finalize(script_hash.begin());
+        if (memcmp(script_hash.begin(), program.data(), WITNESS_V3_MLDSA_SCRIPT_SIZE)) return set_error(serror, SCRIPT_ERR_WITNESS_PROGRAM_MISMATCH);
+        execdata.m_annex_init = true;
+        execdata.m_annex_present = false;
+        execdata.m_tapleaf_hash = script_hash;
+        execdata.m_tapleaf_hash_init = true;
+        execdata.m_validation_weight_left = ::GetSerializeSize(witness) + VALIDATION_WEIGHT_OFFSET;
+        execdata.m_validation_weight_left_init = true;
+        return ExecuteWitnessScript(std::move(stack), exec_script, flags, SigVersion::WITNESS_V3_MLDSA_SCRIPT, checker, execdata, serror);
     } else if (!is_p2sh && CScript::IsPayToAnchor(witversion, program)) {
         return true;
     } else {
@@ -2216,6 +2311,7 @@ const std::map<std::string, script_verify_flag_name>& ScriptFlagNamesToEnum()
         FLAG_NAME(CONST_SCRIPTCODE),
         FLAG_NAME(TAPROOT),
         FLAG_NAME(DISCOURAGE_UPGRADABLE_PUBKEYTYPE),
+        FLAG_NAME(MLDSA),
         FLAG_NAME(DISCOURAGE_OP_SUCCESS),
         FLAG_NAME(DISCOURAGE_UPGRADABLE_TAPROOT_VERSION),
     };

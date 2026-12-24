@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Bitgem Miner for Linux: the same window as the Windows app (Miner), drawn with Avalonia instead of WPF. -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>BitgemMiner</AssemblyName>
+    <RootNamespace>Bitgem.Miner</RootNamespace>
+    <Product>Bitgem Miner</Product>
+    <Company>The Bitgem developers</Company>
+    <Version>0.1.0</Version>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\Miner\Tor.cs" LinkBase="Shared" />
+    <ProjectReference Include="..\Core\Bitgem.Wallet.Core.csproj" />
+    <AvaloniaResource Include="..\Miner\miner-logo.png" Link="miner-logo.png" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Avalonia" Version="12.2.2" />
+    <PackageReference Include="Avalonia.Desktop" Version="12.2.2" />
+    <PackageReference Include="Avalonia.Fonts.Inter" Version="12.2.2" />
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="12.2.2" />
+  </ItemGroup>
+</Project>

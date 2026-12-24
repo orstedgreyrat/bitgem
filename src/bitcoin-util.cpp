@@ -2,6 +2,8 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <pow.h>
+#include <bitgem/mining/pow_randomx.h>
 #include <bitcoin-build-config.h> // IWYU pragma: keep
 
 #include <arith_uint256.h>
@@ -12,6 +14,7 @@
 #include <common/args.h>
 #include <common/license_info.h>
 #include <common/system.h>
+#include <consensus/amount.h>
 #include <compat/compat.h>
 #include <core_io.h>
 #include <crypto/sha256.h>
@@ -22,8 +25,11 @@
 #include <util/translation.h>
 
 #include <atomic>
+#include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <functional>
+#include <iostream>
 #include <memory>
 #include <thread>
 
@@ -56,16 +62,16 @@ static int AppInitUtil(ArgsManager& args, int argc, char* argv[])
 
     if (HelpRequested(args) || args.GetBoolArg("-version", false)) {
         // First part of help message is specific to this utility
-        std::string strUsage = CLIENT_NAME " bitcoin-util utility version " + FormatFullVersion() + "\n";
+        std::string strUsage = CLIENT_NAME " bitgem-util utility version " + FormatFullVersion() + "\n";
 
         if (args.GetBoolArg("-version", false)) {
             strUsage += FormatParagraph(LicenseInfo());
         } else {
             strUsage += "\n"
-                "The bitcoin-util tool provides bitcoin related functionality that does not rely on the ability to access a running node. Available [commands] are listed below.\n"
+                "The bitgem-util tool provides bitcoin related functionality that does not rely on the ability to access a running node. Available [commands] are listed below.\n"
                 "\n"
-                "Usage:  bitcoin-util [options] [command]\n"
-                "or:     bitcoin-util [options] grind <hex-block-header>\n";
+                "Usage:  bitgem-util [options] [command]\n"
+                "or:     bitgem-util [options] grind <hex-block-header>\n";
             strUsage += "\n" + args.GetHelpMessage();
         }
 
@@ -89,31 +95,6 @@ static int AppInitUtil(ArgsManager& args, int argc, char* argv[])
     return CONTINUE_EXECUTION;
 }
 
-static void grind_task(uint32_t nBits, CBlockHeader header, uint32_t offset, uint32_t step, std::atomic<bool>& found, uint32_t& proposed_nonce)
-{
-    arith_uint256 target;
-    bool neg, over;
-    target.SetCompact(nBits, &neg, &over);
-    if (target == 0 || neg || over) return;
-    header.nNonce = offset;
-
-    uint32_t finish = std::numeric_limits<uint32_t>::max() - step;
-    finish = finish - (finish % step) + offset;
-
-    while (!found && header.nNonce < finish) {
-        const uint32_t next = (finish - header.nNonce < 5000*step) ? finish : header.nNonce + 5000*step;
-        do {
-            if (UintToArith256(header.GetHash()) <= target) {
-                if (!found.exchange(true)) {
-                    proposed_nonce = header.nNonce;
-                }
-                return;
-            }
-            header.nNonce += step;
-        } while(header.nNonce != next);
-    }
-}
-
 static int Grind(const std::vector<std::string>& args, std::string& strPrint)
 {
     if (args.size() != 1) {
@@ -127,22 +108,31 @@ static int Grind(const std::vector<std::string>& args, std::string& strPrint)
         return EXIT_FAILURE;
     }
 
-    uint32_t nBits = header.nBits;
-    std::atomic<bool> found{false};
-    uint32_t proposed_nonce{};
-
-    std::vector<std::thread> threads;
-    int n_tasks = std::max(1u, std::thread::hardware_concurrency());
-    threads.reserve(n_tasks);
-    for (int i = 0; i < n_tasks; ++i) {
-        threads.emplace_back(grind_task, nBits, header, i, n_tasks, std::ref(found), std::ref(proposed_nonce));
-    }
-    for (auto& t : threads) {
-        t.join();
-    }
-    if (found) {
-        header.nNonce = proposed_nonce;
-    } else {
+    // Uses every logical core this process may run on, with RandomX fast mode.
+    const int threads{static_cast<int>(std::max(1u, std::thread::hardware_concurrency()))};
+    std::atomic<uint64_t> hashes{0};
+    std::atomic<bool> done{false};
+    const auto start{std::chrono::steady_clock::now()};
+    const auto elapsed{[&] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count(); }};
+    // Average number of hashes for this target.
+    const double expected{(~arith_uint256{} / arith_uint256{}.SetCompact(header.nBits)).getdouble()};
+    tfm::format(std::cerr, "Looking for a block: %.0f hashes needed on average, %d threads\n", expected, threads);
+    tfm::format(std::cerr, "Preparing the 2 GiB RandomX dataset...\n");
+    // Progress on one line, every 2 seconds.
+    std::thread report{[&] {
+        while (!done) {
+            for (int i{0}; i < 20 && !done; ++i) std::this_thread::sleep_for(std::chrono::milliseconds{100});
+            const double n{static_cast<double>(hashes.load())}, s{elapsed()};
+            if (n == 0) continue;
+            tfm::format(std::cerr, "\r%6.0f s  %12.0f hashes  %8.0f hashes/s  chance so far %3.0f%%  (average %.1f min per block)   ",
+                        s, n, n / s, 100 * (1 - std::exp(-n / expected)), expected / (n / s) / 60);
+        }
+    }};
+    const bool ok{FindProofOfWorkFast(header, Params().GetConsensus(), threads, [] { return false; }, &hashes)};
+    done = true;
+    report.join();
+    tfm::format(std::cerr, "\n%s after %d hashes in %.1f s\n", ok ? "Found" : "Not found", hashes.load(), elapsed());
+    if (!ok) {
         strPrint = "Could not satisfy difficulty target";
         return EXIT_FAILURE;
     }
@@ -167,7 +157,7 @@ static int GetChainParams(const std::vector<std::string>& args, std::string& str
     result.pushKV("chain", params.GetChainTypeString());
     result.pushKV("test_chain", params.IsTestChain());
     result.pushKV("genesis", consensus.hashGenesisBlock.GetHex());
-    result.pushKV("subsidy_halving_interval", consensus.nSubsidyHalvingInterval);
+    result.pushKV("subsidy_divisor", SUBSIDY_DIVISOR);
 
     if (consensus.signet_blocks) {
         UniValue signet{UniValue::VOBJ};
@@ -180,7 +170,7 @@ static int GetChainParams(const std::vector<std::string>& args, std::string& str
         pow.pushKV("limit", consensus.powLimit.ToString());
         if (!consensus.fPowNoRetargeting) {
             pow.pushKV("target_spacing", TicksSeconds(consensus.PowTargetSpacing()));
-            pow.pushKV("difficulty_retarget_interval", consensus.DifficultyAdjustmentInterval());
+            pow.pushKV("difficulty_window", DIFFICULTY_WINDOW);
             std::string mindiff_blocks = (consensus.fPowAllowMinDifficultyBlocks ?
                   (consensus.enforce_BIP94 ? "bip94" : "yes") : "no");
             pow.pushKV("mindiff_blocks", mindiff_blocks);

@@ -26,7 +26,9 @@
  * Maximum amount of time that a block timestamp is allowed to exceed the
  * current time before the block will be accepted.
  */
-inline constexpr int64_t MAX_FUTURE_BLOCK_TIME = 2 * 60 * 60;
+// The difficulty follows the timestamps of the last 60 blocks, so a false time
+// must stay small next to that window: 60 * 5 minutes / 20.
+inline constexpr int64_t MAX_FUTURE_BLOCK_TIME = 15 * 60;
 
 /**
  * Timestamp window used as a grace period by code that compares external
@@ -34,7 +36,8 @@ inline constexpr int64_t MAX_FUTURE_BLOCK_TIME = 2 * 60 * 60;
  * to block timestamps. This should be set at least as high as
  * MAX_FUTURE_BLOCK_TIME.
  */
-inline constexpr int64_t TIMESTAMP_WINDOW = MAX_FUTURE_BLOCK_TIME;
+inline constexpr int64_t TIMESTAMP_WINDOW = 2 * 60 * 60;
+static_assert(TIMESTAMP_WINDOW >= MAX_FUTURE_BLOCK_TIME);
 //! Init values for CBlockIndex nSequenceId when loaded from disk
 inline constexpr int32_t SEQ_ID_BEST_CHAIN_FROM_DISK = 0;
 inline constexpr int32_t SEQ_ID_INIT_FROM_DISK = 1;
@@ -122,6 +125,9 @@ public:
     //! Note: in a potential headers-first mode, this number cannot be relied upon
     unsigned int nTx{0};
 
+    //! Bitgem: bytes of the block, signatures included, once its data arrived (0 if not known). Counts for the growing size limit.
+    uint32_t nSize{0};
+
     //! (memory only) Number of transactions in the chain up to and including this block.
     //! This value will be non-zero if this block and all previous blocks back
     //! to the genesis block or an assumeutxo snapshot block have reached the
@@ -142,6 +148,8 @@ public:
     uint32_t nTime{0};
     uint32_t nBits{0};
     uint32_t nNonce{0};
+    uint256 hashStateRoot{};
+    uint256 hashRandomX{};
 
     //! (memory only) Sequential id assigned to distinguish order in which blocks are received.
     //! Initialized to SEQ_ID_INIT_FROM_DISK{1} when loading blocks from disk, except for blocks
@@ -156,7 +164,9 @@ public:
           hashMerkleRoot{block.hashMerkleRoot},
           nTime{block.nTime},
           nBits{block.nBits},
-          nNonce{block.nNonce}
+          nNonce{block.nNonce},
+          hashStateRoot{block.hashStateRoot},
+          hashRandomX{block.hashRandomX}
     {
     }
 
@@ -192,6 +202,8 @@ public:
         block.nTime = nTime;
         block.nBits = nBits;
         block.nNonce = nNonce;
+        block.hashStateRoot = hashStateRoot;
+        block.hashRandomX = hashRandomX;
         return block;
     }
 
@@ -323,6 +335,8 @@ class CDiskBlockIndex : public CBlockIndex
      * SerParams can be used if the field requires any meaning in the future.
      **/
     static constexpr int DUMMY_VERSION = 259900;
+    //! Bitgem: entries written from this version on also carry nSize.
+    static constexpr int SIZE_VERSION = 320300;
 
 public:
     uint256 hashPrev;
@@ -340,7 +354,7 @@ public:
     SERIALIZE_METHODS(CDiskBlockIndex, obj)
     {
         LOCK(::cs_main);
-        int _nVersion = DUMMY_VERSION;
+        int _nVersion = SIZE_VERSION;
         READWRITE(VARINT_MODE(_nVersion, VarIntMode::NONNEGATIVE_SIGNED));
 
         READWRITE(VARINT_MODE(obj.nHeight, VarIntMode::NONNEGATIVE_SIGNED));
@@ -357,6 +371,9 @@ public:
         READWRITE(obj.nTime);
         READWRITE(obj.nBits);
         READWRITE(obj.nNonce);
+        READWRITE(obj.hashStateRoot);
+        READWRITE(obj.hashRandomX);
+        if (_nVersion >= SIZE_VERSION) READWRITE(VARINT(obj.nSize));
     }
 
     uint256 ConstructBlockHash() const
@@ -368,6 +385,8 @@ public:
         block.nTime = nTime;
         block.nBits = nBits;
         block.nNonce = nNonce;
+        block.hashStateRoot = hashStateRoot;
+        block.hashRandomX = hashRandomX;
         return block.GetHash();
     }
 

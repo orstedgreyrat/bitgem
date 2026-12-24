@@ -27,6 +27,7 @@
 #include <primitives/transaction.h>
 #include <rpc/protocol.h>
 #include <rpc/request.h>
+#include <bitgem/evm/calls.h>
 #include <rpc/server.h>
 #include <rpc/server_util.h>
 #include <rpc/util.h>
@@ -134,7 +135,7 @@ static RPCMethod sendrawtransaction()
             }
 
             for (const auto& out : mtx.vout) {
-                if((out.scriptPubKey.IsUnspendable() || !out.scriptPubKey.HasValidOps()) && out.nValue > max_burn_amount) {
+                if ((out.scriptPubKey.IsUnspendable() || !out.scriptPubKey.HasValidOps()) && !gemevm::IsCallOutput(out.scriptPubKey) && out.nValue > max_burn_amount) { // GEM sent to a contract account is not burned
                     throw JSONRPCTransactionError(TransactionError::MAX_BURN_EXCEEDED);
                 }
             }
@@ -1462,7 +1463,7 @@ static RPCMethod submitpackage()
                 }
 
                 for (const auto& out : mtx.vout) {
-                    if((out.scriptPubKey.IsUnspendable() || !out.scriptPubKey.HasValidOps()) && out.nValue > max_burn_amount) {
+                    if ((out.scriptPubKey.IsUnspendable() || !out.scriptPubKey.HasValidOps()) && !gemevm::IsCallOutput(out.scriptPubKey) && out.nValue > max_burn_amount) { // GEM sent to a contract account is not burned
                         throw JSONRPCTransactionError(TransactionError::MAX_BURN_EXCEEDED);
                     }
                 }

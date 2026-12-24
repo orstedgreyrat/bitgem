@@ -20,6 +20,14 @@ util::Result<void> ApplyArgsManOptions(const ArgsManager& args, BlockManager::Op
 {
     if (auto value{args.GetBoolArg("-blocksxor")}) opts.use_xor = *value;
     // block pruning; get the amount of disk space (in MiB) to allot for block & undo files
+    // Bitgem: by default a node keeps about one year of blocks (-keepyear). -prune, -txindex or -keepyear=0 keep other amounts.
+    if (args.GetBoolArg("-keepyear", !args.IsArgSet("-prune") && !args.GetBoolArg("-txindex", false) && !args.GetBoolArg("-txospenderindex", false))) {
+        if (args.IsArgSet("-prune") && args.GetIntArg("-prune", 0) != 0) return util::Error{_("-keepyear cannot be used with -prune.")};
+        opts.prune_target = BlockManager::PRUNE_TARGET_YEAR;
+        if (auto value{args.GetBoolArg("-fastprune")}) opts.fast_prune = *value;
+        ReadDatabaseArgs(args, opts.block_tree_db_params.options);
+        return {};
+    }
     int64_t nPruneArg{args.GetIntArg("-prune", opts.prune_target)};
     if (nPruneArg < 0) {
         return util::Error{_("Prune cannot be configured with a negative value.")};

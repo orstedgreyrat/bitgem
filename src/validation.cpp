@@ -8,6 +8,8 @@
 #include <validation.h>
 
 #include <arith_uint256.h>
+#include <bitgem/consensus/balances.h>
+#include <bitgem/consensus/blocksize.h>
 #include <chain.h>
 #include <checkqueue.h>
 #include <clientversion.h>
@@ -37,6 +39,12 @@
 #include <policy/settings.h>
 #include <policy/truc_policy.h>
 #include <pow.h>
+#include <bitgem/consensus/outputs.h>
+#include <bitgem/evm/calls.h>
+#include <bitgem/evm/root.h>
+#include <bitgem/evm/store.h>
+#include <bitgem/finality/chain.h>
+#include <bitgem/mining/pow_randomx.h>
 #include <primitives/block.h>
 #include <primitives/transaction.h>
 #include <random.h>
@@ -355,6 +363,8 @@ void Chainstate::MaybeUpdateMempoolForReorg(
 
         // The transaction must be final.
         if (!CheckFinalTxAtTip(*Assert(m_chain.Tip()), tx)) return true;
+        // The order to redeem a bond may have left the chain.
+        if (!BondsMayBeSpentAtTip(tx)) return true;
 
         const LockPoints& lp = it->GetLockPoints();
         // CheckSequenceLocksAtTip checks if the transaction will be final in the next block to be
@@ -381,7 +391,7 @@ void Chainstate::MaybeUpdateMempoolForReorg(
                 const Coin& coin{CoinsTip().AccessCoin(txin.prevout)};
                 assert(!coin.IsSpent());
                 const auto mempool_spend_height{m_chain.Tip()->nHeight + 1};
-                if (coin.IsCoinBase() && mempool_spend_height - coin.nHeight < COINBASE_MATURITY) {
+                if (coin.IsCoinBase() && mempool_spend_height - coin.nHeight < m_chainman.GetConsensus().MaturityAt(mempool_spend_height)) {
                     return true;
                 }
             }
@@ -799,6 +809,13 @@ bool MemPoolAccept::PreChecks(ATMPArgs& args, Workspace& ws)
     // Coinbase is only valid in a block, not as a loose transaction
     if (tx.IsCoinBase())
         return state.Invalid(TxValidationResult::TX_CONSENSUS, "coinbase");
+    // A settlement exists only inside its block (bitgem/evm/calls.h).
+    if (gemevm::IsSettlement(tx))
+        return state.Invalid(TxValidationResult::TX_CONSENSUS, "settlement");
+
+    if (m_active_chainstate.m_chainman.GetConsensus().fQuantumSafeOutputs && !HasOnlyQuantumSafeOutputs(tx)) {
+        return state.Invalid(TxValidationResult::TX_CONSENSUS, "bad-txns-quantum-unsafe-output", "an output is not quantum safe");
+    }
 
     // Rather not work on nonstandard transactions (unless -testnet/-regtest)
     std::string reason;
@@ -886,8 +903,40 @@ bool MemPoolAccept::PreChecks(ATMPArgs& args, Workspace& ws)
     }
 
     // The mempool holds txs for the next block, so pass height+1 to CheckTxInputs
-    if (!Consensus::CheckTxInputs(tx, state, m_view, m_active_chainstate.m_chain.Height() + 1, ws.m_base_fees)) {
+    if (!Consensus::CheckTxInputs(tx, state, m_view, m_active_chainstate.m_chain.Height() + 1, ws.m_base_fees, FinalityRewardAtTip(tx),
+                                  m_active_chainstate.m_chainman.GetConsensus().MaturityAt(m_active_chainstate.m_chain.Height() + 1))) {
         return false; // state filled in by CheckTxInputs
+    }
+
+    // Bonds: only after they are redeemed. The ledger does not know an output that is still in the
+    // mempool, so a locked output is not spent from there.
+    if (!BondsMayBeSpentAtTip(tx)) return state.Invalid(TxValidationResult::TX_PREMATURE_SPEND, "bad-txns-bond-locked");
+    // The ledger does not know a bond before it is in a block. A payment that spends it already would look fine here, and
+    // make every block with both of them invalid, so that no miner could go on.
+    for (const CTxIn& in : tx.vin) {
+        const Coin& coin{m_view.AccessCoin(in.prevout)};
+        int version;
+        std::vector<unsigned char> program;
+        if (coin.nHeight == MEMPOOL_HEIGHT && coin.out.scriptPubKey.IsWitnessProgram(version, program) && version == 3) {
+            return state.Invalid(TxValidationResult::TX_PREMATURE_SPEND, "bad-txns-stake-unconfirmed");
+        }
+    }
+    for (const CTxIn& in : tx.vin) {
+        const Coin& coin{m_view.AccessCoin(in.prevout)};
+        int version;
+        std::vector<unsigned char> program;
+        if (coin.nHeight == MEMPOOL_HEIGHT && coin.out.scriptPubKey.IsWitnessProgram(version, program) && version == 3) {
+            return state.Invalid(TxValidationResult::TX_PREMATURE_SPEND, "bad-txns-bond-locked", "a locked output that is not in a block yet");
+        }
+    }
+
+    // A contract call: here only its form and its fee. The miner runs it (node/miner.cpp).
+    {
+        std::string call_error;
+        const auto call{gemevm::ParseCall(tx, [&](size_t j) -> const CScript& { return m_view.AccessCoin(tx.vin[j].prevout).out.scriptPubKey; }, call_error)};
+        if (!call_error.empty()) return state.Invalid(TxValidationResult::TX_CONSENSUS, "bad-contract-call", call_error);
+        if (call && ws.m_base_fees < call->gas_limit * call->gas_price) return state.Invalid(TxValidationResult::TX_CONSENSUS, "bad-contract-fee", "the fee does not cover the gas");
+        if (call && call->gas_limit > MAX_STANDARD_CALL_GAS) return state.Invalid(TxValidationResult::TX_NOT_STANDARD, "contract-gas-too-high", "one call may use at most 30 million gas");
     }
 
     if (m_pool.m_opts.require_standard) {
@@ -1830,17 +1879,315 @@ PackageMempoolAcceptResult ProcessNewPackage(Chainstate& active_chainstate, CTxM
     return result;
 }
 
-CAmount GetBlockSubsidy(int nHeight, const Consensus::Params& consensusParams)
-{
-    int halvings = nHeight / consensusParams.nSubsidyHalvingInterval;
-    // Force block reward to zero when right shift is undefined.
-    if (halvings >= 64)
-        return 0;
+static GlobalMutex g_subsidy_mutex;
 
-    CAmount nSubsidy = 50 * COIN;
-    // Subsidy is cut in half every 210,000 blocks which will occur approximately every 4 years.
-    nSubsidy >>= halvings;
-    return nSubsidy;
+/** Coins still to be mined before the block at this height (1 or more). */
+static CAmount CoinsLeftBefore(int nHeight)
+{
+    // Every block issues 1/SUBSIDY_DIVISOR of the coins that are still left, in
+    // integer units, so the sum can never exceed MAX_MONEY. The amount left only
+    // depends on the height. Remember it once per STEP blocks to keep this fast.
+    static constexpr int STEP{1024};
+    static std::vector<CAmount> left_at_step GUARDED_BY(g_subsidy_mutex){MAX_MONEY};
+
+    const int blocks_before{nHeight - 1};
+    const size_t step = blocks_before / STEP;
+    CAmount left;
+    {
+        LOCK(g_subsidy_mutex);
+        while (left_at_step.size() <= step && left_at_step.back() >= SUBSIDY_DIVISOR) {
+            CAmount next{left_at_step.back()};
+            for (int i = 0; i < STEP; ++i) next -= next / SUBSIDY_DIVISOR;
+            left_at_step.push_back(next);
+        }
+        left = left_at_step[std::min(step, left_at_step.size() - 1)];
+    }
+    for (int i = 0; i < blocks_before % STEP; ++i) left -= left / SUBSIDY_DIVISOR;
+    return left;
+}
+
+/** Test network only: blocks up to this height that issued the bonus instead of the normal subsidy. */
+static int BonusBlocksUpTo(int nHeight, const Consensus::Params& params)
+{
+    if (nHeight < params.nFastHeight || params.nFastHeight == std::numeric_limits<int>::max()) return 0; // most networks never have them
+    return std::min(nHeight - params.nFastHeight + 1, params.nFastBonusBlocks);
+}
+
+CAmount GetBlockSubsidy(int nHeight, const Consensus::Params& params)
+{
+    // The genesis block pays nothing.
+    if (nHeight <= 0) return 0;
+    if (BonusBlocksUpTo(nHeight, params) > 0 && nHeight - params.nFastHeight < params.nFastBonusBlocks) return params.nFastBonus;
+    return CoinsLeftBefore(nHeight) / SUBSIDY_DIVISOR;
+}
+
+CAmount GetMinedSupply(int nHeight, const Consensus::Params& params)
+{
+    if (nHeight <= 0) return 0;
+    CAmount mined{MAX_MONEY - CoinsLeftBefore(nHeight + 1)};
+    if (const int bonus{BonusBlocksUpTo(nHeight, params)}; bonus > 0) {
+        const int first{params.nFastHeight};
+        mined += bonus * params.nFastBonus - (CoinsLeftBefore(first) - CoinsLeftBefore(first + bonus));
+    }
+    return mined;
+}
+
+/** The part of a block's subsidy that is left for the seal (docs/FINALITY.md section 6). */
+static CAmount FinalityCut(int nHeight, const Consensus::Params& params)
+{
+    if (nHeight < std::max(params.nFinalityHeight, 1)) return 0;
+    return GetBlockSubsidy(nHeight, params) * gemfinal::REWARD_SHARE_PCT / 100;
+}
+
+CAmount GetMinerSubsidy(int nHeight, const Consensus::Params& params)
+{
+    return GetBlockSubsidy(nHeight, params) - FinalityCut(nHeight, params);
+}
+
+namespace {
+/** The finality ledger after each recent block, by block hash. */
+struct FinalityStates {
+    std::map<uint256, std::pair<int, gemfinal::Ledger>> after;
+    //! The ledgers of the newest balance lists, by base hash: a replay starts there, so old blocks are not needed.
+    std::map<uint256, std::pair<int, gemfinal::Ledger>> lists;
+    uint256 tip;
+};
+
+FinalityStates g_finality GUARDED_BY(::cs_main);
+
+void FinalityKeepList(const CBlockIndex* base, const gemfinal::Ledger& ledger) EXCLUSIVE_LOCKS_REQUIRED(::cs_main)
+{
+    g_finality.lists.insert_or_assign(base->GetBlockHash(), std::pair{base->nHeight, ledger});
+    while (g_finality.lists.size() > 3) {
+        auto oldest = g_finality.lists.begin();
+        for (auto it = g_finality.lists.begin(); it != g_finality.lists.end(); ++it) if (it->second.first < oldest->second.first) oldest = it;
+        g_finality.lists.erase(oldest);
+    }
+}
+
+/** States kept for reorganisations; deeper ones are replayed from the blocks on disk. */
+constexpr int FINALITY_KEEP{36};
+
+void FinalityBegin(gemfinal::Ledger& ledger, const CBlock& block, const CBlockIndex* pindex, const Consensus::Params& params)
+{
+    const int h = pindex->nHeight;
+    CAmount reward = 0;
+    if (h % gemfinal::CHECKPOINT_INTERVAL == 0) {
+        for (int b = h - gemfinal::CHECKPOINT_INTERVAL + 1; b <= h; ++b) reward += FinalityCut(b, params);
+    }
+    const CBlockIndex* prev = pindex->pprev;
+    gemfinal::BeginBlock(ledger, block, h, [prev](int height) { return prev->GetAncestor(height)->GetBlockHash(); }, reward, GetMinedSupply(h, params));
+}
+
+void FinalityKeep(const CBlockIndex* pindex, gemfinal::Ledger ledger) EXCLUSIVE_LOCKS_REQUIRED(::cs_main)
+{
+    g_finality.after.insert_or_assign(pindex->GetBlockHash(), std::pair{pindex->nHeight, std::move(ledger)});
+    int newest = 0;
+    for (const auto& [hash, s] : g_finality.after) newest = std::max(newest, s.first);
+    std::erase_if(g_finality.after, [&](const auto& e) { return e.second.first <= newest - FINALITY_KEEP; });
+}
+
+/** The ledger after a block, replayed from disk when it is not kept. */
+const gemfinal::Ledger* FinalityAfter(const CBlockIndex* pindex, const node::BlockManager& blockman, const Consensus::Params& params) EXCLUSIVE_LOCKS_REQUIRED(::cs_main)
+{
+    static const gemfinal::Ledger empty;
+    const int first = std::max(params.nFinalityHeight, 1);
+    if (!pindex || pindex->nHeight < first) return &empty;
+    if (auto it = g_finality.after.find(pindex->GetBlockHash()); it != g_finality.after.end()) return &it->second.second;
+    std::vector<const CBlockIndex*> path;
+    gemfinal::Ledger ledger;
+    ledger.SetStartTickets(params.nFinalityStartTickets);
+    ledger.SetOpenBondHeight(params.nOpenBondHeight);
+    for (const CBlockIndex* b = pindex; b && b->nHeight >= first; b = b->pprev) {
+        if (auto it = g_finality.after.find(b->GetBlockHash()); it != g_finality.after.end()) {
+            ledger = it->second.second;
+            break;
+        }
+        if (auto it = g_finality.lists.find(b->GetBlockHash()); it != g_finality.lists.end()) {
+            ledger = it->second.second;
+            break;
+        }
+        path.push_back(b);
+    }
+    for (auto b = path.rbegin(); b != path.rend(); ++b) {
+        CBlock block;
+        CBlockUndo undo;
+        if (!blockman.ReadBlock(block, **b) || !blockman.ReadBlockUndo(undo, **b) || undo.vtxundo.size() + 1 != block.vtx.size()) {
+            LogError("Finality: cannot read block %s to replay it", (*b)->GetBlockHash().ToString());
+            return nullptr;
+        }
+        FinalityBegin(ledger, block, *b, params);
+        for (size_t i = 1; i < block.vtx.size(); ++i) {
+            std::vector<CTxOut> spent;
+            for (const Coin& c : undo.vtxundo[i - 1].vprevout) spent.push_back(c.out);
+            gemfinal::ApplyTx(ledger, *block.vtx[i], spent, (*b)->nHeight);
+        }
+        gemfinal::EndBlock(ledger, (*b)->nHeight);
+        if (b + 1 == path.rend() || (*b)->nHeight > pindex->nHeight - FINALITY_KEEP) FinalityKeep(*b, ledger);
+    }
+    auto it = g_finality.after.find(pindex->GetBlockHash());
+    return it == g_finality.after.end() ? nullptr : &it->second.second;
+}
+} // namespace
+
+std::optional<std::vector<std::pair<uint256, CAmount>>> StakePayoutsAfter(const CBlockIndex* prev, const node::BlockManager& blockman, const Consensus::Params& params)
+{
+    AssertLockHeld(::cs_main);
+    const int height{prev->nHeight + 1};
+    if (height % gemfinal::PAYOUT_BLOCKS != 0 || height < std::max(params.nFinalityHeight, 1)) return std::vector<std::pair<uint256, CAmount>>{};
+    const gemfinal::Ledger* ledger{FinalityAfter(prev, blockman, params)};
+    if (!ledger) return std::nullopt;
+    return ledger->Payouts(height);
+}
+
+CAmount FinalityRewardAtTip(const CTransaction& tx)
+{
+    AssertLockHeld(::cs_main);
+    auto it = g_finality.after.find(g_finality.tip);
+    if (it == g_finality.after.end()) return 0;
+    return gemfinal::RewardOf(it->second.second, tx);
+}
+
+bool BondsMayBeSpentAtTip(const CTransaction& tx)
+{
+    AssertLockHeld(::cs_main);
+    auto it = g_finality.after.find(g_finality.tip);
+    if (it == g_finality.after.end()) return true;
+    return gemfinal::MaySpend(it->second.second, tx, it->second.first + 1);
+}
+
+std::optional<gemfinal::Ledger> FinalityLedgerAtTip()
+{
+    AssertLockHeld(::cs_main);
+    auto it = g_finality.after.find(g_finality.tip);
+    if (it == g_finality.after.end()) return std::nullopt;
+    return it->second.second;
+}
+
+namespace {
+// Commitments already computed, by the hash of the base block. A base is computed once:
+// by the miner's template or by the first check of the block after it.
+std::map<uint256, uint256> g_balance_commitments GUARDED_BY(::cs_main);
+} // namespace
+
+fs::path BalanceListDir(const ChainstateManager& chainman)
+{
+    return chainman.m_options.datadir / "balances";
+}
+
+std::optional<uint256> GetBalanceCommitment(Chainstate& chainstate, const CBlockIndex* base)
+{
+    AssertLockHeld(::cs_main);
+    if (!base) return std::nullopt;
+    if (auto it = g_balance_commitments.find(base->GetBlockHash()); it != g_balance_commitments.end()) return it->second;
+    // The coins database must hold the state after the base: the base is the tip.
+    if (chainstate.m_chain.Tip() != base) {
+        LogError("Balance list: the state of block %d is not at hand", base->nHeight);
+        return std::nullopt;
+    }
+    const auto& params = chainstate.m_chainman.GetConsensus();
+    const gemfinal::Ledger* ledger = FinalityAfter(base, chainstate.m_blockman, params);
+    if (!ledger) return std::nullopt;
+    chainstate.CoinsTip().Flush(/*reallocate_cache=*/false);
+    if (chainstate.CoinsDB().GetBestBlock() != base->GetBlockHash()) {
+        LogError("Balance list: the coins database is not at block %d", base->nHeight);
+        return std::nullopt;
+    }
+    // The account state goes with it; it is that of the tip too.
+    const gemevm::Accounts& accounts{gemevm::NodeAccounts()};
+    if (accounts.best != base->GetBlockHash()) {
+        LogError("Balance list: the account state is not at block %d", base->nHeight);
+        return std::nullopt;
+    }
+    const std::vector<unsigned char> account_bytes{gemevm::SaveState(accounts.state)};
+    std::unique_ptr<CCoinsViewCursor> cursor = chainstate.CoinsDB().Cursor();
+    // Saved by every node (docs/CONTRACTS.md 5.2), except in unit tests that keep no data folder.
+    const fs::path dir = BalanceListDir(chainstate.m_chainman);
+    std::optional<fs::path> path;
+    if (!chainstate.m_chainman.m_options.datadir.empty()) {
+        TryCreateDirectories(dir);
+        if (fs::is_directory(dir)) path = gembal::ListPath(dir, base->nHeight, base->GetBlockHash());
+    }
+    const auto start{SteadyClock::now()};
+    auto info = gembal::HashAndWrite(*cursor, base->GetBlockHash(), base->nHeight, *ledger, account_bytes, path ? &*path : nullptr);
+    if (!info && path) info = gembal::HashAndWrite(*chainstate.CoinsDB().Cursor(), base->GetBlockHash(), base->nHeight, *ledger, account_bytes, nullptr); // the file failed: the commitment is still needed
+    if (!info) return std::nullopt;
+    LogInfo("Balance list of block %d: %u coins, commitment %s (%.1f s)%s", base->nHeight, info->coins, info->commitment.ToString(),
+            Ticks<SecondsDouble>(SteadyClock::now() - start), path ? " saved in " + fs::PathToString(*path) : "");
+    g_balance_commitments[base->GetBlockHash()] = info->commitment;
+    if (base->nHeight >= std::max(params.nFinalityHeight, 1)) FinalityKeepList(base, info->ledger);
+    // Older lists than the one a node keeps (at least a year deep) are not needed any more.
+    if (path && chainstate.m_blockman.IsKeepYear()) {
+        const int keep{gembal::KeepFrom(base->nHeight, params)};
+        std::error_code ec;
+        for (const auto& entry : fs::directory_iterator(dir, ec)) {
+            const std::string name{fs::PathToString(entry.path().filename())};
+            if (!name.starts_with("balances-") || name.size() < 16) continue;
+            if (const auto height{ToIntegral<int>(std::string_view{name}.substr(9, 7))}; height && *height < keep) {
+                fs::remove(entry.path(), ec);
+                LogInfo("Balance list of block %d removed: the list of block %d is kept", *height, keep);
+            }
+        }
+    }
+    return info->commitment;
+}
+
+util::Result<void> ChainstateManager::LoadBalanceList(const fs::path& path, const gembal::ListInfo& info)
+{
+    AssertLockHeld(::cs_main);
+    if (m_chainstates.size() != 1) return util::Error{Untranslated("a snapshot chainstate is in use")};
+    Chainstate& cs{ActiveChainstate()};
+    CBlockIndex* base{m_blockman.LookupBlockIndex(info.base_hash)};
+    if (!base || base->nHeight != info.base_height || (base->nStatus & BLOCK_FAILED_VALID)) return util::Error{Untranslated("the base block is not in the headers chain")};
+    if (!cs.m_chain.Tip() || cs.m_chain.Tip()->nHeight != 0) return util::Error{Untranslated("this node has already started its chain")};
+    const auto start{SteadyClock::now()};
+    // The account state first: its root must be the one in the header of the base.
+    std::optional<gemevm::State> account_state;
+    {
+        const auto head{gembal::ReadList(path, nullptr)};
+        if (!head || head->commitment != info.commitment) return util::Error{Untranslated("the list cannot be read")};
+        account_state = gemevm::LoadState(head->accounts);
+        if (!account_state || account_state->Root() != base->hashStateRoot) return util::Error{Untranslated("the account state of the list does not have the root in the header of the base")};
+    }
+    CCoinsViewCache& coins{cs.CoinsTip()};
+    const auto read{gembal::ReadList(path, [&](const COutPoint& out, const Coin& coin) {
+        coins.AddCoin(out, Coin{coin}, /*possible_overwrite=*/false);
+        return true;
+    })};
+    if (!read || read->commitment != info.commitment) {
+        coins.Flush(/*reallocate_cache=*/false); // nothing of it is kept: the cache is thrown away below
+        return util::Error{Untranslated("the list cannot be read")};
+    }
+    coins.SetBestBlock(base->GetBlockHash());
+    coins.Flush(/*reallocate_cache=*/false);
+    gemevm::NodeAccounts().Replace(std::move(*account_state), base->GetBlockHash(), base->nHeight);
+    gemevm::NodeAccounts().coins_height = base->nHeight;
+    // The blocks up to the base look like pruned blocks: checked, without their data.
+    std::vector<CBlockIndex*> path_up;
+    for (CBlockIndex* p = base; p && p->nHeight > 0; p = p->pprev) path_up.push_back(p);
+    for (auto it = path_up.rbegin(); it != path_up.rend(); ++it) {
+        CBlockIndex* p{*it};
+        if (p->nTx == 0) p->nTx = 1; // unknown; only used to estimate progress
+        p->m_chain_tx_count = p->pprev->m_chain_tx_count + p->nTx;
+        if (DeploymentActiveAt(*p, *this, Consensus::DEPLOYMENT_SEGWIT)) p->nStatus |= BLOCK_OPT_WITNESS;
+        p->RaiseValidity(BLOCK_VALID_SCRIPTS);
+        m_blockman.m_dirty_blockindex.insert(p);
+    }
+    m_blockman.m_have_pruned = true;
+    m_blockman.m_block_tree_db->WriteFlag("prunedblockfiles", true);
+    cs.m_chain.SetTip(*base);
+    cs.setBlockIndexCandidates.clear(); // block 0 and the blocks before the base sort below the new tip
+    cs.PopulateBlockIndexCandidates();
+    g_balance_commitments[base->GetBlockHash()] = info.commitment;
+    if (base->nHeight >= std::max(GetConsensus().nFinalityHeight, 1)) FinalityKeepList(base, info.ledger);
+    if (FinalityAfter(base, m_blockman, GetConsensus())) g_finality.tip = base->GetBlockHash();
+    // Kept like a list of its own, and served to the next new node.
+    const fs::path kept{gembal::ListPath(BalanceListDir(*this), base->nHeight, base->GetBlockHash())};
+    if (path != kept && !RenameOver(path, kept)) LogWarning("Balance list: cannot move %s to %s", fs::PathToString(path), fs::PathToString(kept));
+    cs.ForceFlushStateToDisk();
+    UpdateIBDStatus();
+    LogInfo("Started from the balance list of block %d: %u coins, %u contract accounts (%.1f s); blocks before it are not needed", base->nHeight, read->coins, gemevm::NodeAccounts().state.Accounts().size(), Ticks<SecondsDouble>(SteadyClock::now() - start));
+    return {};
 }
 
 CoinsViews::CoinsViews(DBParams db_params, CoinsViewOptions options)
@@ -1925,6 +2272,33 @@ void Chainstate::InitCoinsDB(
         m_chainman.m_options.coins_view);
 
     m_coinsdb_cache_size_bytes = cache_size_bytes;
+
+    // The account state of the contracts lives next to the coins and is wiped with them.
+    gemevm::Accounts& accounts{gemevm::NodeAccounts()};
+    if (accounts.owner != &m_chainman || !accounts.db) {
+        accounts.Open(m_chainman.m_options.datadir / "accounts", in_memory, should_wipe);
+        accounts.owner = &m_chainman;
+        if (accounts.best.IsNull()) accounts.best = m_chainman.GetConsensus().hashGenesisBlock;
+    }
+}
+
+bool AlignAccounts(Chainstate& chainstate)
+{
+    AssertLockHeld(cs_main);
+    gemevm::Accounts& accounts{gemevm::NodeAccounts()};
+    // The coins on disk; none yet is the genesis block.
+    const CBlockIndex* tip{chainstate.m_chain.Tip()};
+    const uint256& genesis{chainstate.m_chainman.GetConsensus().hashGenesisBlock};
+    const uint256 hash{tip ? tip->GetBlockHash() : genesis};
+    const int height{tip ? tip->nHeight : 0};
+    // After a crash the account state may be ahead of the coins on disk: take those blocks away
+    // again. Each undo names the block before, as the block index may have lost them.
+    if (!accounts.Align(hash, height, genesis)) {
+        LogError("The account state (block %s, height %d) does not belong to the chain tip %s", accounts.best.ToString(), accounts.height, hash.ToString());
+        return false;
+    }
+    accounts.coins_height = height;
+    return true;
 }
 
 void Chainstate::InitCoinsCache(size_t cache_size_bytes)
@@ -2223,6 +2597,7 @@ DisconnectResult Chainstate::DisconnectBlock(const CBlock& block, const CBlockIn
         }
 
         // restore inputs
+        if (i == 1 && gemevm::IsSettlement(tx)) continue; // it spends nothing
         if (i > 0) { // not coinbases
             CTxUndo &txundo = blockUndo.vtxundo[i-1];
             if (txundo.vprevout.size() != tx.vin.size()) {
@@ -2258,7 +2633,8 @@ script_verify_flags GetBlockScriptFlags(const CBlockIndex& block_index, const Ch
     // mainnet.
     // For simplicity, always leave P2SH+WITNESS+TAPROOT on except for the two
     // violating blocks.
-    script_verify_flags flags{SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_WITNESS | SCRIPT_VERIFY_TAPROOT};
+    // Bitgem: ML-DSA spends are checked from the first block.
+    script_verify_flags flags{SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_WITNESS | SCRIPT_VERIFY_TAPROOT | SCRIPT_VERIFY_MLDSA};
     const auto it{consensusparams.script_flag_exceptions.find(*Assert(block_index.phashBlock))};
     if (it != consensusparams.script_flag_exceptions.end()) {
         flags = it->second;
@@ -2291,6 +2667,32 @@ script_verify_flags GetBlockScriptFlags(const CBlockIndex& block_index, const Ch
 /** Apply the effects of this block (with given index) on the UTXO set represented by coins.
  *  Validity checks that depend on the UTXO set are also done; ConnectBlock()
  *  can fail if those validity checks fail (among other reasons). */
+namespace {
+
+/**
+ * The account state while a block is checked. Unless the block is kept (Keep), everything it
+ * did to the state is undone when this goes out of scope, also when the block is invalid.
+ */
+class ContractRun
+{
+public:
+    gemevm::Accounts& accounts;
+    const bool live;
+    ContractRun(gemevm::Accounts& a, bool l) : accounts{a}, live{l} { if (live) accounts.state.BeginBlock(); }
+    ~ContractRun() { if (live && !m_kept) accounts.state.Undo(accounts.state.EndBlock()); }
+    std::vector<gemevm::CallReceipt> receipts;
+    void Keep(const uint256& hash, int height, const uint256& prev)
+    {
+        for (auto& r : receipts) r.block = hash, r.height = height;
+        accounts.WriteBlock(hash, height, prev, accounts.state.EndBlock(), receipts);
+        m_kept = true;
+    }
+
+private:
+    bool m_kept{false};
+};
+} // namespace
+
 bool Chainstate::ConnectBlock(const CBlock& block, BlockValidationState& state, CBlockIndex* pindex,
                                CCoinsViewCache& view, bool fJustCheck)
 {
@@ -2519,6 +2921,35 @@ bool Chainstate::ConnectBlock(const CBlock& block, BlockValidationState& state, 
     int nInputs = 0;
     int64_t nSigOpsCost = 0;
     blockundo.vtxundo.reserve(block.vtx.size() - 1);
+    // Final blocks (docs/FINALITY.md): the ledger after this block.
+    std::optional<gemfinal::Ledger> finality;
+    if (pindex->nHeight >= std::max(params.GetConsensus().nFinalityHeight, 1)) {
+        const gemfinal::Ledger* before = FinalityAfter(pindex->pprev, m_blockman, params.GetConsensus());
+        if (!before) {
+            state.Error("finality ledger unavailable");
+            return false;
+        }
+        finality.emplace(*before);
+        finality->SetStartTickets(params.GetConsensus().nFinalityStartTickets);
+        finality->SetOpenBondHeight(params.GetConsensus().nOpenBondHeight);
+        FinalityBegin(*finality, block, pindex, params.GetConsensus());
+    }
+    // Contracts (docs/CONTRACTS.md). The calls run only when the account state is that of the
+    // block before; a check of old blocks (-checklevel 4) leaves them out.
+    gemevm::Accounts& accounts{gemevm::NodeAccounts()};
+    // The background check of the blocks below a snapshot leaves them out too: the state root
+    // of its base is covered by the proof of work.
+    ContractRun contracts{accounts, !GetRole().historical && accounts.best == hashPrevBlock};
+    const gemevm::Block contract_block{gemevm::ContractBlock(pindex->pprev, params.GetConsensus())};
+    const bool has_settlement{block.vtx.size() > 1 && gemevm::IsSettlement(*block.vtx[1])};
+    int64_t block_gas{0};
+    CAmount gas_refunds{0};
+    std::vector<gemevm::Withdrawal> withdrawals;
+    const auto payouts{StakePayoutsAfter(pindex->pprev, m_blockman, params.GetConsensus())};
+    if (!payouts) {
+        state.Error("finality ledger unavailable");
+        return false;
+    }
     for (unsigned int i = 0; i < block.vtx.size(); i++)
     {
         if (!state.IsValid()) break;
@@ -2526,16 +2957,59 @@ bool Chainstate::ConnectBlock(const CBlock& block, BlockValidationState& state, 
 
         nInputs += tx.vin.size();
 
+        if (i == 1 && has_settlement) {
+            // Its outputs are the withdrawals of the calls below; they are added after them.
+            blockundo.vtxundo.emplace_back();
+            continue;
+        }
+        std::string call_error;
+        const std::optional<gemevm::Call> call{gemevm::ParseCall(tx, [&](size_t j) -> const CScript& { return view.AccessCoin(tx.vin[j].prevout).out.scriptPubKey; }, call_error)};
+        if (!call_error.empty()) {
+            state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-contract-call", call_error + " in transaction " + tx.GetHash().ToString());
+            break;
+        }
+
         if (!tx.IsCoinBase())
         {
             CAmount txfee = 0;
+            CAmount stake_reward = 0;
+            if (finality) {
+                std::vector<CTxOut> spent;
+                for (const CTxIn& in : tx.vin) spent.push_back(view.AccessCoin(in.prevout).out);
+                if (!gemfinal::MaySpend(*finality, tx, pindex->nHeight)) {
+                    state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-txns-bond-locked", "a bond that is not redeemed is spent in transaction " + tx.GetHash().ToString());
+                }
+                if (!state.IsValid()) break;
+                stake_reward = gemfinal::ApplyTx(*finality, tx, spent, pindex->nHeight);
+            }
             TxValidationState tx_state;
-            if (!Consensus::CheckTxInputs(tx, tx_state, view, pindex->nHeight, txfee)) {
+            if (!Consensus::CheckTxInputs(tx, tx_state, view, pindex->nHeight, txfee, stake_reward, params.GetConsensus().MaturityAt(pindex->nHeight))) {
                 // Any transaction validation failure in ConnectBlock is a block consensus failure
                 state.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
                               tx_state.GetRejectReason(),
                               tx_state.GetDebugMessage() + " in transaction " + tx.GetHash().ToString());
                 break;
+            }
+            if (call) {
+                block_gas += call->gas_limit;
+                if (block_gas > gemevm::BLOCK_GAS_LIMIT) {
+                    state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-blk-gas", "the calls of the block may use too much gas");
+                    break;
+                }
+                if (txfee < call->gas_limit * call->gas_price) {
+                    state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-contract-fee", "the fee does not cover the gas of transaction " + tx.GetHash().ToString());
+                    break;
+                }
+                if (contracts.live) {
+                    const gemevm::Receipt receipt{gemevm::Execute(accounts.state, contract_block, *call)};
+                    if (!receipt.valid) {
+                        state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-contract-call", receipt.error + " in transaction " + tx.GetHash().ToString());
+                        break;
+                    }
+                    gas_refunds += receipt.gas_refund;
+                    withdrawals.insert(withdrawals.end(), receipt.withdrawals.begin(), receipt.withdrawals.end());
+                    contracts.receipts.push_back({.txid = tx.GetHash().ToUint256(), .sender = call->sender, .to = call->to, .gem_in = call->gem_in, .value = call->value, .receipt = receipt});
+                }
             }
             nFees += txfee;
             if (!MoneyRange(nFees)) {
@@ -2605,7 +3079,32 @@ bool Chainstate::ConnectBlock(const CBlock& block, BlockValidationState& state, 
              Ticks<SecondsDouble>(m_chainman.time_connect),
              Ticks<MillisecondsDouble>(m_chainman.time_connect) / m_chainman.num_blocks_total);
 
-    CAmount blockReward = nFees + GetBlockSubsidy(pindex->nHeight, params.GetConsensus());
+    // The settlement pays the withdrawals of the block's calls (bitgem/evm/calls.h), then the validators' rewards of the day,
+    // and the header carries the new root.
+    gemevm::AddPayouts(withdrawals, *payouts);
+    if (state.IsValid() && contracts.live) {
+        if (withdrawals.empty() ? has_settlement : !has_settlement || block.vtx[1]->GetWitnessHash() != gemevm::BuildSettlement(pindex->nHeight, withdrawals)->GetWitnessHash()) {
+            state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-settlement", "the settlement does not match the withdrawals of the calls and the rewards of the validators");
+        } else if (block.hashStateRoot != accounts.state.Root()) {
+            state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-state-root", "the header does not carry the root of the account state after the block");
+        }
+    }
+    if (state.IsValid() && has_settlement) AddCoins(view, *block.vtx[1], pindex->nHeight);
+    nFees -= gas_refunds;
+
+    if (finality) gemfinal::EndBlock(*finality, pindex->nHeight);
+    // The monthly balance list: this block carries the commitment to the state before it (bitgem/consensus/balances.h).
+    if (gembal::HasCommitment(pindex->nHeight, params.GetConsensus()) && state.IsValid()) {
+        const std::optional<uint256> want{GetBalanceCommitment(*this, pindex->pprev)};
+        if (!want) {
+            state.Error("balance list unavailable");
+            return false;
+        }
+        if (gembal::FindCommitment(*block.vtx[0]) != want) {
+            state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-balance-commitment", strprintf("the coinbase must commit to the balances of block %d", pindex->nHeight - 1));
+        }
+    }
+    CAmount blockReward = nFees + GetMinerSubsidy(pindex->nHeight, params.GetConsensus());
     if (block.vtx[0]->GetValueOut() > blockReward && state.IsValid()) {
         state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-cb-amount",
                       strprintf("coinbase pays too much (actual=%d vs limit=%d)", block.vtx[0]->GetValueOut(), blockReward));
@@ -2635,6 +3134,13 @@ bool Chainstate::ConnectBlock(const CBlock& block, BlockValidationState& state, 
     if (!m_blockman.WriteBlockUndo(blockundo, state, *pindex)) {
         return false;
     }
+    if (finality) {
+        FinalityKeep(pindex, std::move(*finality));
+        g_finality.tip = pindex->GetBlockHash();
+    }
+    // Only the block that becomes the tip changes the account state for good; any other check
+    // (a test, a temporary view) leaves it as it was.
+    if (contracts.live && m_coins_views && static_cast<CCoinsViewCache*>(m_coins_views->m_connect_block_view.get()) == &view) contracts.Keep(block_hash, pindex->nHeight, hashPrevBlock);
 
     const auto time_5{SteadyClock::now()};
     m_chainman.time_undo += time_5 - time_4;
@@ -2811,6 +3317,7 @@ bool Chainstate::FlushStateToDisk(
                 // Flush the chainstate (which may refer to block index entries).
                 empty_cache ? CoinsTip().Flush() : CoinsTip().Sync();
                 m_last_flushed_block = m_blockman.LookupBlockIndex(CoinsTip().GetBestBlock());
+                if (m_last_flushed_block) gemevm::NodeAccounts().coins_height = m_last_flushed_block->nHeight; // its undo may go
                 full_flush_completed = true;
                 TRACEPOINT(utxocache, flush,
                     int64_t{Ticks<std::chrono::microseconds>(NodeClock::now() - nNow)},
@@ -2959,6 +3466,14 @@ bool Chainstate::DisconnectTip(BlockValidationState& state, DisconnectedBlockTra
         }
         view.Flush(/*reallocate_cache=*/false); // local CCoinsViewCache goes out of scope
     }
+    // The account state goes back too. The coins are written first, so that on disk the
+    // account state is never behind the coins (see AlignAccounts).
+    if (gemevm::Accounts& accounts{gemevm::NodeAccounts()}; accounts.best == pindexDelete->GetBlockHash()) {
+        if (!FlushStateToDisk(state, FlushStateMode::FORCE_FLUSH)) return false;
+        if (!accounts.UndoBlock()) {
+            return FatalError(m_chainman.GetNotifications(), state, _("The undo of the account state is missing."));
+        }
+    }
     LogDebug(BCLog::BENCH, "- Disconnect block: %.2fms\n",
              Ticks<MillisecondsDouble>(SteadyClock::now() - time_start));
 
@@ -2987,6 +3502,7 @@ bool Chainstate::DisconnectTip(BlockValidationState& state, DisconnectedBlockTra
     }
 
     m_chain.SetTip(*pindexDelete->pprev);
+    g_finality.tip = pindexDelete->pprev->GetBlockHash();
     m_chainman.UpdateIBDStatus();
 
     UpdateTip(pindexDelete->pprev);
@@ -3020,6 +3536,9 @@ bool Chainstate::ConnectTip(
     if (m_mempool) AssertLockHeld(m_mempool->cs);
 
     assert(pindexNew->pprev == m_chain.Tip());
+    if (pindexNew->pprev && !GetRole().historical && gemevm::NodeAccounts().best != pindexNew->pprev->GetBlockHash()) {
+        return FatalError(m_chainman.GetNotifications(), state, _("The account state does not belong to the chain tip."));
+    }
     // Read block from disk.
     const auto time_1{SteadyClock::now()};
     if (!block_to_connect) {
@@ -3774,6 +4293,7 @@ void ChainstateManager::ReceivedBlockTransactions(const CBlock& block, CBlockInd
 {
     AssertLockHeld(cs_main);
     pindexNew->nTx = block.vtx.size();
+    pindexNew->nSize = ::GetSerializeSize(TX_WITH_WITNESS(block));
     // Typically m_chain_tx_count will be 0 at this point, but it can be nonzero if this
     // is a pruned block which is being downloaded again, or if this is an
     // assumeutxo snapshot block which has a hardcoded m_chain_tx_count value from the
@@ -3835,8 +4355,9 @@ void ChainstateManager::ReceivedBlockTransactions(const CBlock& block, CBlockInd
 
 static bool CheckBlockHeader(const CBlockHeader& block, BlockValidationState& state, const Consensus::Params& consensusParams, bool fCheckPOW = true)
 {
-    // Check proof of work matches claimed amount
-    if (fCheckPOW && !CheckProofOfWork(block.GetHash(), block.nBits, consensusParams))
+    // Only the cheap check. The full one is in AcceptBlockHeader.
+    // The genesis block is fixed in the code and needs none (blockstorage.cpp ReadBlock).
+    if (fCheckPOW && block.GetHash() != consensusParams.hashGenesisBlock && !CheckHeaderCommitment(block, consensusParams))
         return state.Invalid(BlockValidationResult::BLOCK_INVALID_HEADER, "high-hash", "proof of work failed");
 
     return true;
@@ -4029,7 +4550,7 @@ void ChainstateManager::GenerateCoinbaseCommitment(CBlock& block, const CBlockIn
 bool HasValidProofOfWork(std::span<const CBlockHeader> headers, const Consensus::Params& consensusParams)
 {
     return std::ranges::all_of(headers,
-                               [&](const auto& header) { return CheckProofOfWork(header.GetHash(), header.nBits, consensusParams); });
+                               [&](const auto& header) { return CheckHeaderCommitment(header, consensusParams); });
 }
 
 bool IsBlockMutated(const CBlock& block, bool check_witness_root)
@@ -4100,6 +4621,23 @@ static bool ContextualCheckBlockHeader(const CBlockHeader& block, BlockValidatio
     if (block.GetBlockTime() <= pindexPrev->GetMedianTimePast())
         return state.Invalid(BlockValidationResult::BLOCK_INVALID_HEADER, "time-too-old", "block's timestamp is too early");
 
+    // A final block is never undone (docs/FINALITY.md): no chain may leave it out.
+    if (auto it = g_finality.after.find(g_finality.tip); it != g_finality.after.end()) {
+        if (const auto last = it->second.second.LastFinal()) {
+            const auto& [final_height, final_hash] = *last;
+            bool on_final_chain;
+            if (nHeight > final_height) {
+                on_final_chain = pindexPrev->GetAncestor(final_height)->GetBlockHash() == final_hash;
+            } else {
+                const CBlockIndex* final_index = chainman.m_blockman.LookupBlockIndex(final_hash);
+                on_final_chain = final_index && final_index->GetAncestor(nHeight)->GetBlockHash() == block.GetHash();
+            }
+            if (!on_final_chain) {
+                return state.Invalid(BlockValidationResult::BLOCK_INVALID_HEADER, "bad-fork-before-final", "the chain leaves out a final block");
+            }
+        }
+    }
+
     // Testnet4 and regtest only: Check timestamp against prev for difficulty-adjustment
     // blocks to prevent timewarp attacks (see https://github.com/bitcoin/bitcoin/pull/15482).
     if (consensusParams.enforce_BIP94) {
@@ -4156,6 +4694,15 @@ static bool ContextualCheckBlock(const CBlock& block, BlockValidationState& stat
         }
     }
 
+    // Bitgem: every output, the coinbase included, must be quantum safe.
+    if (chainman.GetConsensus().fQuantumSafeOutputs) {
+        for (const auto& tx : block.vtx) {
+            if (!HasOnlyQuantumSafeOutputs(*tx)) {
+                return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-txns-quantum-unsafe-output", "an output is not quantum safe");
+            }
+        }
+    }
+
     // Enforce rule that the coinbase starts with serialized block height
     if (DeploymentActiveAfter(pindexPrev, chainman, Consensus::DEPLOYMENT_HEIGHTINCB))
     {
@@ -4186,6 +4733,10 @@ static bool ContextualCheckBlock(const CBlock& block, BlockValidationState& stat
     // failed).
     if (GetBlockWeight(block) > MAX_BLOCK_WEIGHT) {
         return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-blk-weight", strprintf("%s : weight limit failed", __func__));
+    }
+    // Bitgem: every byte counts, signatures included, against the growing limit (docs/DESIGN.md section 5).
+    if (const uint64_t size{::GetSerializeSize(TX_WITH_WITNESS(block))}; size > gemsize::Limit(pindexPrev, chainman.GetConsensus())) {
+        return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-blk-size", strprintf("%s : %u bytes, the limit is %u", __func__, size, gemsize::Limit(pindexPrev, chainman.GetConsensus())));
     }
 
     return true;
@@ -4233,6 +4784,12 @@ bool ChainstateManager::AcceptBlockHeader(const CBlockHeader& block, BlockValida
             LogDebug(BCLog::VALIDATION, "%s: Consensus::ContextualCheckBlockHeader: %s, %s\n", __func__, hash.ToString(), state.ToString());
             return false;
         }
+        // Last, because it is by far the most expensive header check.
+        if (!CheckHeaderProofOfWork(block, GetConsensus())) {
+            state.Invalid(BlockValidationResult::BLOCK_INVALID_HEADER, "bad-randomx", "RandomX hash does not match");
+            LogDebug(BCLog::VALIDATION, "%s: %s, %s\n", __func__, hash.ToString(), state.ToString());
+            return false;
+        }
     }
     if (!min_pow_checked) {
         LogDebug(BCLog::VALIDATION, "%s: not adding new block header %s, missing anti-dos proof-of-work validation\n", __func__, hash.ToString());
@@ -4250,6 +4807,17 @@ bool ChainstateManager::AcceptBlockHeader(const CBlockHeader& block, BlockValida
 bool ChainstateManager::ProcessNewBlockHeaders(std::span<const CBlockHeader> headers, bool min_pow_checked, BlockValidationState& state, const CBlockIndex** ppindex)
 {
     AssertLockNotHeld(cs_main);
+    if (min_pow_checked) {
+        // Do the expensive work on several threads and without cs_main.
+        std::vector<const CBlockHeader*> unknown;
+        {
+            LOCK(cs_main);
+            for (const CBlockHeader& header : headers) {
+                if (!m_blockman.LookupBlockIndex(header.GetHash())) unknown.push_back(&header);
+            }
+        }
+        PrecheckHeadersProofOfWork(unknown, GetConsensus());
+    }
     {
         LOCK(cs_main);
         for (const CBlockHeader& header : headers) {
@@ -4522,6 +5090,11 @@ BlockValidationState TestBlockValidity(
         return state;
     }
 
+    if (check_pow && !CheckHeaderProofOfWork(block, chainstate.m_chainman.GetConsensus())) {
+        state.Invalid(BlockValidationResult::BLOCK_INVALID_HEADER, "bad-randomx", "RandomX hash does not match");
+        return state;
+    }
+
     if (!ContextualCheckBlock(block, state, chainstate.m_chainman, tip)) {
         if (state.IsValid()) NONFATAL_UNREACHABLE();
         return state;
@@ -4578,6 +5151,28 @@ bool Chainstate::LoadChainTip()
     m_chainman.UpdateIBDStatus();
     m_last_flushed_block = pindex;
     tip = m_chain.Tip();
+    // The ledger of the newest saved balance list on this chain, so that old blocks need not be replayed.
+    if (const fs::path dir{BalanceListDir(m_chainman)}; fs::is_directory(dir)) {
+        std::vector<std::pair<int, fs::path>> lists;
+        for (const auto& entry : fs::directory_iterator(dir)) {
+            const std::string name{fs::PathToString(entry.path().filename())};
+            if (name.size() != 9 + 7 + 1 + 64 + 4 || !name.starts_with("balances-") || !name.ends_with(".dat")) continue;
+            if (const auto height{ToIntegral<int>(std::string_view{name}.substr(9, 7))}) lists.emplace_back(*height, entry.path());
+        }
+        std::ranges::sort(lists, std::greater{});
+        for (const auto& [height, path] : lists) {
+            const std::string name{fs::PathToString(path.filename())};
+            const auto hash{uint256::FromHex(name.substr(17, 64))};
+            const CBlockIndex* base{hash ? m_blockman.LookupBlockIndex(*hash) : nullptr};
+            if (!base || base->nHeight != height || !m_chain.Contains(*base)) continue;
+            if (auto info = gembal::ReadList(path, nullptr); info && info->base_hash == *hash) {
+                if (height >= std::max(m_chainman.GetConsensus().nFinalityHeight, 1)) FinalityKeepList(base, info->ledger);
+                g_balance_commitments[*hash] = info->commitment;
+                break;
+            }
+        }
+    }
+    if (FinalityAfter(tip, m_blockman, m_chainman.GetConsensus())) g_finality.tip = tip->GetBlockHash();
 
     // nSequenceId is one of the keys used to sort setBlockIndexCandidates. Ensure all
     // candidate sets are empty to avoid UB, as nSequenceId is about to be modified.
@@ -5007,7 +5602,7 @@ void ChainstateManager::LoadExternalBlockFile(
                 }
                 // read size
                 blkdat >> nSize;
-                if (nSize < 80 || nSize > MAX_BLOCK_SERIALIZED_SIZE)
+                if (nSize < CBlockHeader::SIZE || nSize > MAX_BLOCK_SERIALIZED_SIZE)
                     continue;
             } catch (const std::exception&) {
                 // no valid block header found; don't complain
@@ -5636,6 +6231,11 @@ util::Result<CBlockIndex*> ChainstateManager::ActivateSnapshot(
         if (start_block_invalid) {
             return util::Error{Untranslated(strprintf("The base block header (%s) is part of an invalid chain", base_blockhash.ToString()))};
         }
+        // A snapshot holds coins only. It fits only a chain without contract accounts at its base,
+        // as the header of the base shows; a node starts from a balance list otherwise.
+        if (snapshot_start_block->hashStateRoot != gemevm::EmptyStateRoot()) {
+            return util::Error{Untranslated("The chain has contract accounts at the base block, which a snapshot does not hold")};
+        }
 
         if (!m_best_header || m_best_header->GetAncestor(snapshot_start_block->nHeight) != snapshot_start_block) {
             return util::Error{Untranslated("A forked headers-chain with more work than the chain with the snapshot base block header exists. Please proceed to sync without AssumeUtxo.")};
@@ -5734,6 +6334,9 @@ util::Result<CBlockIndex*> ChainstateManager::ActivateSnapshot(
 
     Chainstate& chainstate{AddChainstate(std::move(snapshot_chainstate))};
     m_blockman.m_snapshot_height = Assert(chainstate.SnapshotBase())->nHeight;
+    // The (empty) account state of the base, checked above.
+    gemevm::NodeAccounts().Replace(gemevm::State{}, base_blockhash, m_blockman.m_snapshot_height.value());
+    gemevm::NodeAccounts().coins_height = m_blockman.m_snapshot_height.value();
 
     chainstate.PopulateBlockIndexCandidates();
 
@@ -6164,6 +6767,10 @@ ChainstateManager::~ChainstateManager()
     LOCK(::cs_main);
 
     m_versionbitscache.Clear();
+    if (gemevm::Accounts& accounts{gemevm::NodeAccounts()}; accounts.owner == this) {
+        accounts.db.reset();
+        accounts.owner = nullptr;
+    }
 }
 
 Chainstate* ChainstateManager::LoadAssumeutxoChainstate()

@@ -10,6 +10,8 @@
 
 #include <addresstype.h>
 #include <arith_uint256.h>
+#include <bitgem/consensus/balances.h>
+#include <bitgem/consensus/blocksize.h>
 #include <chain.h>
 #include <chainparams.h>
 #include <chainparamsbase.h>
@@ -33,6 +35,7 @@
 #include <policy/feerate.h>
 #include <policy/policy.h>
 #include <pow.h>
+#include <bitgem/mining/pow_randomx.h>
 #include <primitives/block.h>
 #include <primitives/transaction.h>
 #include <rpc/blockchain.h>
@@ -111,9 +114,9 @@ static UniValue GetNetworkHashPS(int lookup, int height, const CChain& active_ch
     if (pb == nullptr || !pb->nHeight)
         return 0;
 
-    // If lookup is -1, then use blocks since last difficulty change.
+    // If lookup is -1, then use the window that sets the difficulty.
     if (lookup == -1)
-        lookup = pb->nHeight % Params().GetConsensus().DifficultyAdjustmentInterval() + 1;
+        lookup = DIFFICULTY_WINDOW;
 
     // If lookup is larger than chain, then set it to chain length.
     if (lookup > pb->nHeight)
@@ -144,10 +147,10 @@ static RPCMethod getnetworkhashps()
     return RPCMethod{
         "getnetworkhashps",
         "Returns the estimated network hashes per second based on the last n blocks.\n"
-                "Pass in [blocks] to override # of blocks, -1 specifies since last difficulty change.\n"
+                "Pass in [blocks] to override # of blocks, -1 specifies the blocks that set the next difficulty.\n"
                 "Pass in [height] to estimate the network speed at the time when a certain block was found.\n",
                 {
-                    {"nblocks", RPCArg::Type::NUM, RPCArg::Default{120}, "The number of previous blocks to calculate estimate from, or -1 for blocks since last difficulty change."},
+                    {"nblocks", RPCArg::Type::NUM, RPCArg::Default{120}, "The number of previous blocks to calculate estimate from, or -1 for the blocks that set the next difficulty."},
                     {"height", RPCArg::Type::NUM, RPCArg::Default{-1}, "To estimate at the time of the given height."},
                 },
                 RPCResult{
@@ -170,15 +173,9 @@ static bool GenerateBlock(ChainstateManager& chainman, CBlock&& block, uint64_t&
     block_out.reset();
     block.hashMerkleRoot = BlockMerkleRoot(block);
 
-    while (max_tries > 0 && block.nNonce < std::numeric_limits<uint32_t>::max() && !CheckProofOfWork(block.GetHash(), block.nBits, chainman.GetConsensus()) && !chainman.m_interrupt) {
-        ++block.nNonce;
-        --max_tries;
-    }
-    if (max_tries == 0 || chainman.m_interrupt) {
-        return false;
-    }
-    if (block.nNonce == std::numeric_limits<uint32_t>::max()) {
-        return true;
+    if (!FindProofOfWork(block, chainman.GetConsensus(), max_tries, [&] { return bool(chainman.m_interrupt); })) {
+        // Out of nonces: the caller may try again with a new block.
+        return max_tries > 0 && !chainman.m_interrupt;
     }
 
     block_out = std::make_shared<const CBlock>(std::move(block));
@@ -692,6 +689,7 @@ static RPCMethod getblocktemplate()
                 }},
                 {RPCResult::Type::NUM, "vbrequired", "bit mask of versionbits the server requires set in submissions"},
                 {RPCResult::Type::STR, "previousblockhash", "The hash of current highest block"},
+                {RPCResult::Type::STR_HEX, "stateroot", "The root of the account state after this block, for the header (bitgem/evm/root.h)"},
                 {RPCResult::Type::ARR, "transactions", "contents of non-coinbase transactions that should be included in the next block",
                 {
                     {RPCResult::Type::OBJ, "", "",
@@ -729,6 +727,7 @@ static RPCMethod getblocktemplate()
                 {RPCResult::Type::NUM, "height", "The height of the next block"},
                 {RPCResult::Type::STR_HEX, "signet_challenge", /*optional=*/true, "Only on signet"},
                 {RPCResult::Type::STR_HEX, "default_witness_commitment", /*optional=*/true, "a valid witness commitment for the unmodified block template"},
+                {RPCResult::Type::STR_HEX, "balance_commitment", /*optional=*/true, "Bitgem: once a month (every 8,640 blocks) the coinbase must also have this output, the commitment to the balances before the block"},
             }},
         },
         RPCExamples{
@@ -906,7 +905,8 @@ static RPCMethod getblocktemplate()
         // a delay to each getblocktemplate call. This differs from typical
         // long-lived IPC usage, where the overhead is paid only when creating
         // the initial template.
-        block_template = miner.createNewBlock({}, /*cooldown=*/false);
+        // The miner replaces this output. It only has to be one that Bitgem allows.
+        block_template = miner.createNewBlock({.coinbase_output_script = CScript() << OP_RETURN}, /*cooldown=*/false);
         CHECK_NONFATAL(block_template);
 
 
@@ -1027,6 +1027,7 @@ static RPCMethod getblocktemplate()
     result.pushKV("vbrequired", 0);
 
     result.pushKV("previousblockhash", block.hashPrevBlock.GetHex());
+    result.pushKV("stateroot", block.hashStateRoot.GetHex());
     result.pushKV("transactions", std::move(transactions));
     result.pushKV("coinbaseaux", std::move(aux));
     result.pushKV("coinbasevalue", block.vtx[0]->vout[0].nValue);
@@ -1036,7 +1037,7 @@ static RPCMethod getblocktemplate()
     result.pushKV("mutable", std::move(aMutable));
     result.pushKV("noncerange", "00000000ffffffff");
     int64_t nSigOpLimit = MAX_BLOCK_SIGOPS_COST;
-    int64_t nSizeLimit = MAX_BLOCK_SERIALIZED_SIZE;
+    int64_t nSizeLimit = gemsize::Limit(pindexPrev, consensusParams); // Bitgem: the growing limit, every byte counts
     if (fPreSegWit) {
         CHECK_NONFATAL(nSigOpLimit % WITNESS_SCALE_FACTOR == 0);
         nSigOpLimit /= WITNESS_SCALE_FACTOR;
@@ -1048,6 +1049,8 @@ static RPCMethod getblocktemplate()
     if (!fPreSegWit) {
         result.pushKV("weightlimit", MAX_BLOCK_WEIGHT);
     }
+    // Bitgem: a block at a balance list height must carry this coinbase output (bitgem/consensus/balances.h).
+    if (auto c = gembal::FindCommitment(*block.vtx[0])) result.pushKV("balance_commitment", HexStr(gembal::CommitmentScript(*c)));
     result.pushKV("curtime", block.GetBlockTime());
     result.pushKV("bits", strprintf("%08x", block.nBits));
     result.pushKV("height", pindexPrev->nHeight + 1);
@@ -1056,9 +1059,11 @@ static RPCMethod getblocktemplate()
         result.pushKV("signet_challenge", HexStr(consensusParams.signet_challenge));
     }
 
-    if (auto coinbase{block_template->getCoinbaseTx()}; coinbase.required_outputs.size() > 0) {
-        CHECK_NONFATAL(coinbase.required_outputs.size() == 1); // Only one output is currently expected
-        result.pushKV("default_witness_commitment", HexStr(coinbase.required_outputs[0].scriptPubKey));
+    // Bitgem: the required outputs are the witness commitment and, once a month, the balance commitment (reported above).
+    for (const CTxOut& out : block_template->getCoinbaseTx().required_outputs) {
+        CMutableTransaction one;
+        one.vout = {out};
+        if (!gembal::FindCommitment(CTransaction{one})) result.pushKV("default_witness_commitment", HexStr(out.scriptPubKey));
     }
 
     return result;

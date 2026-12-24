@@ -49,6 +49,7 @@
 #include <policy/fees/estimator_man.h>
 #include <policy/policy.h>
 #include <policy/rbf.h>
+#include <bitgem/mining/pow_randomx.h>
 #include <primitives/block.h>
 #include <primitives/transaction.h>
 #include <rpc/blockchain.h>
@@ -923,6 +924,7 @@ public:
     {
         if (!coinbase) return false;
         AddMerkleRootAndCoinbase(m_block_template->block, std::move(coinbase), version, timestamp, nonce);
+        if (chainman().GetConsensus().fPowRandomX) m_block_template->block.hashRandomX = ComputeRandomXHash(m_block_template->block);
         return SubmitBlock(chainman(), std::make_shared<const CBlock>(m_block_template->block), reason, debug);
     }
 

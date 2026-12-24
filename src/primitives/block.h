@@ -33,13 +33,21 @@ public:
     uint32_t nTime;
     uint32_t nBits;
     uint32_t nNonce;
+    //! Root of the account state of the contracts after this block (docs/CONTRACTS.md 3.3, bitgem/evm/root.h).
+    uint256 hashStateRoot;
+    //! RandomX of the fields above. See bitgem/mining/pow_randomx.h.
+    uint256 hashRandomX;
+
+    //! Serialized size, and the part of it that RandomX is computed over.
+    static constexpr size_t SIZE{144};
+    static constexpr size_t POW_INPUT_SIZE{112};
 
     CBlockHeader()
     {
         SetNull();
     }
 
-    SERIALIZE_METHODS(CBlockHeader, obj) { READWRITE(obj.nVersion, obj.hashPrevBlock, obj.hashMerkleRoot, obj.nTime, obj.nBits, obj.nNonce); }
+    SERIALIZE_METHODS(CBlockHeader, obj) { READWRITE(obj.nVersion, obj.hashPrevBlock, obj.hashMerkleRoot, obj.nTime, obj.nBits, obj.nNonce, obj.hashStateRoot, obj.hashRandomX); }
 
     void SetNull()
     {
@@ -49,6 +57,8 @@ public:
         nTime = 0;
         nBits = 0;
         nNonce = 0;
+        hashStateRoot.SetNull();
+        hashRandomX.SetNull();
     }
 
     bool IsNull() const

@@ -31,6 +31,8 @@ enum class TxoutType {
     WITNESS_V0_SCRIPTHASH,
     WITNESS_V0_KEYHASH,
     WITNESS_V1_TAPROOT,
+    WITNESS_V2_MLDSA, //!< Bitgem: SHA256 of an ML-DSA-44 public key
+    WITNESS_V3_MLDSA_SCRIPT, //!< Bitgem: SHA256 of a script with ML-DSA-44 signatures
     WITNESS_UNKNOWN, //!< Only for Witness versions not already defined above
 };
 

@@ -268,6 +268,16 @@ inline constexpr const char* SENDTXRCNCL{"sendtxrcncl"};
  * BIP 434 Peer feature negotiation
  */
 inline constexpr const char* FEATURE{"feature"};
+/**
+ * Bitgem: ask for a piece of a monthly balance list (bitgem/consensus/balances.h):
+ * the hash of its base block and the byte to start from.
+ */
+inline constexpr const char* GETBALANCES{"getbalances"};
+/**
+ * Bitgem: a piece of a balance list: base hash, start, size of the whole file
+ * (0 if this node does not keep that list) and at most 1,000,000 bytes.
+ */
+inline constexpr const char* BALANCES{"balances"};
 }; // namespace NetMsgType
 
 /** All known message types (see above). Keep this in the same order as the list of messages above. */
@@ -308,6 +318,8 @@ inline const std::array ALL_NET_MESSAGE_TYPES{std::to_array<std::string>({
     NetMsgType::WTXIDRELAY,
     NetMsgType::SENDTXRCNCL,
     NetMsgType::FEATURE,
+    NetMsgType::GETBALANCES,
+    NetMsgType::BALANCES,
 })};
 
 inline constexpr size_t MAX_FEATUREID_LENGTH{80};

@@ -446,7 +446,8 @@ void TxToUniv(const CTransaction& tx, const uint256& block_hash, UniValue& entry
 
     // If available, use Undo data to calculate the fee. Note that txundo == nullptr
     // for coinbase transactions and for transactions where undo data is unavailable.
-    const bool have_undo = txundo != nullptr;
+    // A Bitgem settlement (bitgem/evm/calls.h) spends nothing, so it has no undo data to show.
+    const bool have_undo = txundo != nullptr && txundo->vprevout.size() == tx.vin.size();
     CAmount amt_total_in = 0;
     CAmount amt_total_out = 0;
 
@@ -522,8 +523,9 @@ void TxToUniv(const CTransaction& tx, const uint256& block_hash, UniValue& entry
 
     if (have_undo) {
         const CAmount fee = amt_total_in - amt_total_out;
-        CHECK_NONFATAL(MoneyRange(fee));
-        entry.pushKV("fee", ValueFromAmount(fee));
+        // Taking a ticket or bond back pays its reward too (docs/FINALITY.md): then the outputs are
+        // more than the inputs, and the fee cannot be told from the transaction alone.
+        if (MoneyRange(fee)) entry.pushKV("fee", ValueFromAmount(fee));
     }
 
     if (!block_hash.IsNull()) {

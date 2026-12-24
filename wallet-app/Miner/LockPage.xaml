@@ -1,0 +1,60 @@
+<UserControl x:Class="Bitgem.Miner.LockPage" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Grid Background="{DynamicResource Win}"><Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="400" /></Grid.ColumnDefinitions>
+        <Grid ClipToBounds="True" Background="#935D0E">
+            <Path Stretch="Fill" Fill="#6B4107" Data="M0,664 L420,250 L680,664 Z M0,0" /><Path Stretch="Fill" Fill="#C78520" Opacity="0.6" Data="M420,250 L680,0 V664 Z M0,0" /><Path Stretch="Fill" Fill="#E2A336" Opacity="0.35" Data="M0,0 H680 L420,250 Z M0,664" />
+            <StackPanel VerticalAlignment="Bottom" Margin="44"><Image Source="miner-logo.png" Width="150" Height="150" HorizontalAlignment="Left" Margin="0,0,0,22" RenderOptions.BitmapScalingMode="HighQuality" /><TextBlock x:Name="AppName" Text="Bitgem Miner" Foreground="White" FontFamily="{StaticResource Display}" FontSize="40" FontWeight="SemiBold" /></StackPanel>
+        </Grid>
+        <StackPanel Grid.Column="1" x:Name="Form" Margin="44" VerticalAlignment="Center">
+            <TextBlock x:Name="Title" Style="{StaticResource H1}" />
+            <TextBlock x:Name="Explain" TextWrapping="Wrap" Margin="0,-8,0,20" />
+            <StackPanel x:Name="OldPart">
+                <TextBlock Text="App password" Style="{StaticResource Label}" />
+                <PasswordBox x:Name="Password" Margin="0,0,0,18" AutomationProperties.Name="App password" />
+            </StackPanel>
+            <StackPanel x:Name="NewPart">
+                <TextBlock x:Name="NewLabel" Style="{StaticResource Label}" />
+                <PasswordBox x:Name="First" Margin="0" AutomationProperties.Name="Password" />
+                <TextBlock Text="At least 8 characters. Longer is safer." Style="{StaticResource Hint}" Margin="0,6,0,16" />
+                <TextBlock Text="Password again" Style="{StaticResource Label}" />
+                <PasswordBox x:Name="Second" Margin="0,0,0,18" AutomationProperties.Name="Password again" />
+            </StackPanel>
+            <TextBlock x:Name="Error" Style="{StaticResource Error}" Text="" />
+            <Button x:Name="Ok" Style="{StaticResource Primary}" Height="42" IsDefault="True" Click="Continue" />
+            <StackPanel x:Name="Links" Margin="0,14,0,0">
+                <Button Content="Change password" Style="{StaticResource Link}" Click="Change" />
+            </StackPanel>
+            <Button x:Name="BackLink" Content="Back" Style="{StaticResource Link}" Margin="0,14,0,0" Click="Back" />
+            <TextBlock x:Name="GoesOn" Style="{StaticResource Hint}" TextWrapping="Wrap" Margin="0,22,0,0" />
+        </StackPanel>
+        <!-- The first page of Bitgem Miner VPS. -->
+        <ScrollViewer Grid.Column="1" x:Name="ServerForm" VerticalScrollBarVisibility="Auto" Focusable="False" Visibility="Collapsed"><StackPanel Margin="35,32,35,24">
+            <TextBlock Text="Connect your VPS" Style="{StaticResource H1}" FontSize="22" Margin="0,0,0,12" />
+            <TextBlock Text="Bitgem Miner installs the engine there. The password is used once and never saved." Foreground="{DynamicResource Mute}" TextWrapping="Wrap" Margin="0,0,0,14" />
+            <StackPanel x:Name="ServerFields">
+                <TextBlock Text="Server address" Style="{StaticResource Label}" />
+                <TextBox x:Name="Server" Margin="0,0,0,12" AutomationProperties.Name="Server address" />
+                <TextBlock Text="User" Style="{StaticResource Label}" />
+                <TextBox x:Name="User" Text="root" TextChanged="UserChanged" Margin="0,0,0,12" AutomationProperties.Name="User" />
+                <StackPanel x:Name="PasswordPart">
+                    <TextBlock Text="Password" Style="{StaticResource Label}" />
+                    <PasswordBox x:Name="ServerPassword" Margin="0,0,0,12" AutomationProperties.Name="Password of the server" />
+                    <TextBlock Text="No password? Use an SSH key" Style="{StaticResource Label}" />
+                    <Grid><Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="8" /><ColumnDefinition /></Grid.ColumnDefinitions><Button x:Name="CreateKeyButton" Grid.Column="0" Content="Create SSH key" Padding="0" Click="CreateKey" /><Button Grid.Column="2" Content="Choose a file" Padding="0" Click="ChooseKey" /></Grid>
+                    <DockPanel x:Name="FilePart" Visibility="Collapsed" Margin="0,8,0,0"><Button DockPanel.Dock="Right" Content="Clear" Width="92" Padding="0" Margin="8,0,0,0" Click="ClearKey" /><TextBox x:Name="KeyFile" Margin="0" AutomationProperties.Name="SSH key file" /></DockPanel>
+                </StackPanel>
+                <StackPanel x:Name="KeyPart" Visibility="Collapsed">
+                    <TextBlock Text="Your SSH key" Style="{StaticResource Label}" />
+                    <TextBox x:Name="OwnKeyText" IsReadOnly="True" TextWrapping="Wrap" Height="Auto" Padding="0" FontSize="12" Margin="0,0,0,8" AutomationProperties.Name="Your SSH key" />
+                    <Grid Margin="0,0,0,10"><Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="8" /><ColumnDefinition /><ColumnDefinition Width="8" /><ColumnDefinition Width="1.35*" /></Grid.ColumnDefinitions><Button x:Name="CopyKeyButton" Grid.Column="0" Content="Copy" Padding="0" Click="CopyKey" /><Button x:Name="NewKeyButton" Grid.Column="2" Content="New key" Padding="0" Click="NewKey" /><Button Grid.Column="4" Content="Use a password" Padding="0" Click="LeaveKey" /></Grid>
+                    <TextBlock Style="{StaticResource Small}" TextWrapping="Wrap" Text="Paste it where your provider asks for an SSH key, then create the server and type its address above. After New key, paste the new one there." />
+                    <TextBlock x:Name="KeyPlace" Style="{StaticResource Small}" TextWrapping="Wrap" Margin="0,8,0,0" />
+                    <Button Content="Open folder" Style="{StaticResource Link}" HorizontalAlignment="Left" Padding="0" Margin="0,4,0,0" Click="OpenKeyFolder" />
+                </StackPanel>
+            </StackPanel>
+            <TextBlock x:Name="ServerError" Style="{StaticResource Error}" Margin="0,12,0,0" Text="" />
+            <Button x:Name="ConnectButton" Content="Connect and install" Style="{StaticResource Primary}" Margin="0,16,0,0" IsDefault="True" Click="Connect" />
+            <Button x:Name="CancelButton" Content="Cancel" Margin="0,8,0,0" Click="CancelConnect" />
+        </StackPanel></ScrollViewer>
+        <Button Grid.Column="1" x:Name="DeleteButton" Height="38" Padding="16,0" Margin="24" HorizontalAlignment="Right" VerticalAlignment="Bottom" Click="DeleteData" />
+    </Grid>
+</UserControl>

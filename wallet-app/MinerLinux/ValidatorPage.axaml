@@ -1,0 +1,134 @@
+<!-- Copyright (c) 2026-present The Bitgem developers. Distributed under the MIT software license. -->
+<!-- The page of the Windows app (Miner/ValidatorPage.xaml): change both. -->
+<UserControl x:Class="Bitgem.Miner.ValidatorPage" xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:m="clr-namespace:Bitgem.Miner" xmlns:w="clr-namespace:Bitgem.Wallet;assembly=Bitgem.Wallet.Core">
+    <StackPanel Name="Parts">
+        <!-- The right half of the card on top of the window, which the window takes (MainWindow). -->
+        <Grid Name="Half">
+            <Border Name="Shade" CornerRadius="0,10,10,0" Background="#8c3b3833" />
+            <Grid Margin="24,20">
+                <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition /></Grid.RowDefinitions>
+                <DockPanel><Ellipse Name="Dot" Width="8" Height="8" Fill="White" Margin="0,6,8,0" VerticalAlignment="Top" /><TextBlock Name="StateText" Foreground="White" TextWrapping="Wrap" TextTrimming="CharacterEllipsis" MaxHeight="40" /></DockPanel>
+                <StackPanel Grid.Row="1" Orientation="Horizontal"><TextBlock Name="Big" Foreground="White" FontSize="40" FontWeight="SemiBold" /><TextBlock Name="Unit" Foreground="White" FontSize="21" Margin="9,0,0,6" VerticalAlignment="Bottom" /></StackPanel>
+                <TextBlock Grid.Row="2" Name="Line" Foreground="#F1D9AD" FontSize="12.5" Margin="2,0,0,0" VerticalAlignment="Top" TextWrapping="Wrap" />
+                <StackPanel Grid.Row="2" Orientation="Horizontal" VerticalAlignment="Bottom">
+                    <Button Name="Act" Classes="start" Click="Pressed" />
+                    <Button Name="ConnectedButton" Content="Connected" Classes="start" Width="116" Margin="8,0,0,0" Click="Connection" />
+                </StackPanel>
+            </Grid>
+        </Grid>
+        <Grid Name="Figures" Margin="0,12,0,0">
+            <Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="12" /><ColumnDefinition /><ColumnDefinition Width="12" /><ColumnDefinition /></Grid.ColumnDefinitions>
+            <Border Classes="box" Padding="16,11"><StackPanel><TextBlock Text="Locked" Classes="small" /><TextBlock Name="Locked" Classes="figure" TextTrimming="CharacterEllipsis" /></StackPanel></Border>
+            <Border Grid.Column="2" Classes="box" Padding="16,11"><StackPanel><TextBlock Text="Signed" Classes="small" /><TextBlock Name="Signed" Classes="figure" TextTrimming="CharacterEllipsis" /></StackPanel></Border>
+            <Border Grid.Column="4" Classes="box" Padding="16,11"><StackPanel><TextBlock Text="Tickets on you" Classes="small" /><TextBlock Name="Tickets" Classes="figure" TextTrimming="CharacterEllipsis" /></StackPanel></Border>
+        </Grid>
+        <Grid Name="ListsPart" Margin="0,14,0,0">
+            <Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="14" /><ColumnDefinition /></Grid.ColumnDefinitions>
+            <Border Name="BlocksSlot" VerticalAlignment="Top" />
+            <Border Grid.Column="2" Classes="box" Padding="18,16" VerticalAlignment="Top"><StackPanel Name="SignedPart">
+                    <TextBlock Text="Signed blocks" Classes="h2" />
+                    <TextBlock Name="None" Foreground="{DynamicResource Mute}" TextWrapping="Wrap" Margin="0,8,0,0" Text="None yet. Every 12th block is signed, about once an hour." />
+                    <ScrollViewer VerticalScrollBarVisibility="Auto" MaxHeight="224" Margin="0,2,0,0">
+                        <ItemsControl Name="Blocks"><ItemsControl.ItemTemplate><DataTemplate x:DataType="w:ValidatorRow">
+                            <Border Height="49" BorderBrush="{DynamicResource Line}" BorderThickness="0,0,0,1">
+                                <DockPanel VerticalAlignment="Center">
+                                    <TextBlock DockPanel.Dock="Right" Text="{Binding Value}" Foreground="{DynamicResource In}" FontWeight="SemiBold" VerticalAlignment="Center" Margin="12,0,4,0" />
+                                    <StackPanel><TextBlock Text="{Binding Title}" FontWeight="SemiBold" /><TextBlock Text="{Binding Detail}" Classes="small" TextTrimming="CharacterEllipsis" /></StackPanel>
+                                </DockPanel>
+                            </Border>
+                        </DataTemplate></ItemsControl.ItemTemplate></ItemsControl>
+                    </ScrollViewer>
+                </StackPanel></Border>
+        </Grid>
+        <Border Classes="box" Padding="18,16" Margin="0,14,0,0"><StackPanel>
+            <DockPanel>
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="16,0,0,0"><Button Name="PrivateButton" Content="Private" Height="34" Width="86" Padding="0" Click="ChoosePrivate" /><Button Name="PublicButton" Content="Public" Height="34" Width="86" Padding="0" Margin="8,0,0,0" Click="ChoosePublic" /></StackPanel>
+                <StackPanel VerticalAlignment="Center"><TextBlock Text="Mining pool" Classes="h2" /><TextBlock Name="PoolHint" Classes="small" TextWrapping="Wrap" /></StackPanel>
+            </DockPanel>
+            <StackPanel Name="PoolRows">
+                <Border BorderBrush="{DynamicResource Line}" BorderThickness="0,1,0,0" Margin="0,14,0,0" Padding="0,14,0,0">
+                    <DockPanel><ComboBox Name="PoolFee" DockPanel.Dock="Right" Width="86" VerticalAlignment="Center" Margin="16,0,0,0" AutomationProperties.Name="Pool fee" /><StackPanel><TextBlock Text="Pool fee" Classes="h2" /><TextBlock Classes="small" TextWrapping="Wrap" Text="Your part of what the members mine. After a change, members join again." /></StackPanel></DockPanel>
+                </Border>
+                <Border BorderBrush="{DynamicResource Line}" BorderThickness="0,1,0,0" Margin="0,14,0,0" Padding="0,14,0,0">
+                    <DockPanel><TextBlock Name="PoolState" DockPanel.Dock="Right" FontWeight="SemiBold" VerticalAlignment="Center" Margin="16,0,0,0" /><StackPanel><TextBlock Text="Members" Classes="h2" /><TextBlock Name="PoolMembers" Classes="small" TextWrapping="Wrap" /></StackPanel></DockPanel>
+                </Border>
+            </StackPanel>
+        </StackPanel></Border>
+        <Grid Margin="0,14,0,0">
+            <Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="14" /><ColumnDefinition /></Grid.ColumnDefinitions>
+            <StackPanel>
+            <Border Name="ThreadsSlot" Classes="box" Padding="18,16" Margin="0,0,0,14" />
+            <Border Classes="box" Padding="18,16" VerticalAlignment="Top"><StackPanel>
+                <StackPanel Name="OwnerPart">
+                <DockPanel><TextBlock Name="Balance" DockPanel.Dock="Right" FontWeight="SemiBold" Foreground="{DynamicResource In}" /><TextBlock Text="Validator address" Classes="label" /></DockPanel>
+                <DockPanel>
+                    <Button Name="CopyButton" Content="Copy" DockPanel.Dock="Right" Height="40" Width="92" Padding="0" Margin="8,0,0,0" Click="CopyAddress" />
+                    <TextBox Name="OwnerField" IsReadOnly="True" PlaceholderText="Not connected yet" FontFamily="{StaticResource Mono}" FontSize="12.5" />
+                </DockPanel>
+                <TextBlock Name="OwnerHint" Classes="small" Margin="0,5,0,0" TextWrapping="Wrap" />
+            </StackPanel>
+                <StackPanel Name="RewardPart" Margin="0,18,0,0">
+                <DockPanel><TextBlock Name="RewardBalance" DockPanel.Dock="Right" FontWeight="SemiBold" Foreground="{DynamicResource In}" /><TextBlock Text="Reward address" Classes="label" /></DockPanel>
+                <DockPanel>
+                    <Button Name="RewardButton" Content="Apply" DockPanel.Dock="Right" Height="40" Width="92" Padding="0" Margin="8,0,0,0" Click="ApplyReward" />
+                    <TextBox Name="RewardField" PlaceholderText="Same as validator address" FontFamily="{StaticResource Mono}" FontSize="12.5" />
+                </DockPanel>
+                <TextBlock Name="RewardHint" Classes="small" Margin="0,5,0,0" TextWrapping="Wrap" />
+            </StackPanel>
+                <Border BorderBrush="{DynamicResource Line}" BorderThickness="0,1,0,0" Margin="0,14,0,0" Padding="0,12,0,0">
+                    <DockPanel><Button Name="OpenButton" Content="Open key file" DockPanel.Dock="Right" Height="32" Padding="14,0" VerticalAlignment="Center" Margin="16,0,0,0" Click="OpenKey" /><StackPanel><TextBlock Text="Validator key" Classes="h2" /><TextBlock Name="KeyHint" Classes="small" TextWrapping="Wrap" /></StackPanel></DockPanel>
+                </Border>
+            </StackPanel></Border>
+            </StackPanel>
+            <Border Grid.Column="2" Classes="box" Padding="18,16" VerticalAlignment="Top"><StackPanel>
+                <StackPanel Name="NamePart">
+                    <DockPanel Margin="0,0,0,6"><TextBlock Name="Count" DockPanel.Dock="Right" Classes="small" VerticalAlignment="Center" /><TextBlock Text="Validator name" Classes="h2" /></DockPanel>
+                    <DockPanel>
+                        <Button Name="SaveButton" Content="Apply" DockPanel.Dock="Right" Height="40" Width="92" Padding="0" Margin="8,0,0,0" Click="SaveName" />
+                        <TextBox Name="NameField" MaxLength="24" PlaceholderText="Optional" />
+                    </DockPanel>
+                    <TextBlock Name="NameHint" Classes="small" TextWrapping="Wrap" Margin="0,5,0,0" />
+                    </StackPanel>
+                <StackPanel Name="ChoicePart">
+                    <Border BorderBrush="{DynamicResource Line}" BorderThickness="0,1,0,0" Margin="0,14,0,0" Padding="0,14,0,0"><DockPanel><TextBox Name="AmountField" Text="10,000" DockPanel.Dock="Right" Width="142" VerticalAlignment="Center" Margin="16,0,0,0" MaxLength="10" LostFocus="AmountLeft" AutomationProperties.Name="GEM to lock" /><StackPanel VerticalAlignment="Center"><TextBlock Text="GEM to lock" Classes="h2" /><TextBlock Name="AmountHint" Classes="small" TextWrapping="Wrap" /></StackPanel></DockPanel></Border>
+                    <Border BorderBrush="{DynamicResource Line}" BorderThickness="0,1,0,0" Margin="0,14,0,0" Padding="0,14,0,0">
+                        <DockPanel><ComboBox Name="Days" DockPanel.Dock="Right" Width="142" VerticalAlignment="Center" Margin="16,0,0,0" /><StackPanel><TextBlock Text="Lock time" Classes="h2" /><TextBlock Classes="small" TextWrapping="Wrap" Text="Longer earns more reward. Redeeming sooner costs 5%." /></StackPanel></DockPanel>
+                    </Border>
+                    <Border BorderBrush="{DynamicResource Line}" BorderThickness="0,1,0,0" Margin="0,14,0,0" Padding="0,14,0,0">
+                        <DockPanel><ComboBox Name="Fee" DockPanel.Dock="Right" Width="142" VerticalAlignment="Center" Margin="16,0,0,0" /><StackPanel><TextBlock Text="Commission" Classes="h2" /><TextBlock Classes="small" Text="Your part of ticket rewards" /></StackPanel></DockPanel>
+                    </Border>
+                    <Border BorderBrush="{DynamicResource Line}" BorderThickness="0,1,0,0" Margin="0,14,0,0" Padding="0,14,0,0">
+                        <DockPanel><ToggleButton Name="RenewChoice" Classes="switch" IsChecked="True" DockPanel.Dock="Right" VerticalAlignment="Center" Margin="16,0,0,0" /><StackPanel><TextBlock Text="Renew by itself" Classes="h2" /><TextBlock Classes="small" TextWrapping="Wrap" Text="Locks again at the end. You can stop it until 7 days before." /></StackPanel></DockPanel>
+                    </Border>
+                </StackPanel>
+                <StackPanel Name="BondRows">
+                        <Border BorderBrush="{DynamicResource Line}" BorderThickness="0,1,0,0" Margin="0,12,0,0" Padding="0,12,0,0">
+                            <DockPanel><Button Name="AddButton" Content="Add GEM" DockPanel.Dock="Right" Height="32" Padding="14,0" VerticalAlignment="Center" Margin="16,0,0,0" Click="AddGem" /><StackPanel><TextBlock Text="Add GEM to the lock" Classes="h2" /><TextBlock Name="AddHint" Classes="small" TextWrapping="Wrap" /></StackPanel></DockPanel>
+                        </Border>
+                        <Border BorderBrush="{DynamicResource Line}" BorderThickness="0,1,0,0" Margin="0,12,0,0" Padding="0,12,0,0">
+                            <StackPanel><TextBlock Text="Renew, redeem, take back" Classes="h2" /><TextBlock Classes="small" Text="In Bitgem Wallet, under Stake" /><TextBlock Name="RenewHint" Classes="small" TextWrapping="Wrap" Margin="0,4,0,0" /></StackPanel>
+                        </Border>
+                    </StackPanel>
+            </StackPanel></Border>
+        </Grid>
+        <Border Classes="box" Padding="18,14" Margin="0,14,0,0">
+                <Grid>
+                    <Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="34" /><ColumnDefinition /></Grid.ColumnDefinitions>
+                    <StackPanel>
+                        <TextBlock Name="EachBlock" Classes="h2" />
+                        <Border CornerRadius="4" Height="12" Margin="0,8,0,8" Background="{DynamicResource Line}"><Grid><Grid.ColumnDefinitions><ColumnDefinition Width="90*" /><ColumnDefinition Width="10*" /></Grid.ColumnDefinitions><Border CornerRadius="4,0,0,4" Background="#E2A336" /><Border Grid.Column="1" CornerRadius="0,4,4,0" Background="#4FA58A" /></Grid></Border>
+                        <DockPanel Margin="0,2"><Border Width="10" Height="10" CornerRadius="2" Background="#E2A336" Margin="0,0,8,0" /><TextBlock Name="MinerPart" DockPanel.Dock="Right" Classes="small" /><TextBlock Text="Miner, plus all fees · 90%" /></DockPanel>
+                        <DockPanel Margin="0,2"><Border Width="10" Height="10" CornerRadius="2" Background="#4FA58A" Margin="0,0,8,0" /><TextBlock Name="StakePart" DockPanel.Dock="Right" Classes="small" /><TextBlock Text="Validators and tickets · 10%" /></DockPanel>
+                        <TextBlock Classes="small" TextWrapping="Wrap" Margin="0,4,0,0" Text="The 10% are paid when the block becomes final." />
+                    </StackPanel>
+                    <StackPanel Grid.Column="2">
+                        <DockPanel><TextBlock Name="YouGet" DockPanel.Dock="Right" FontWeight="SemiBold" Foreground="{DynamicResource In}" /><TextBlock Text="Your validator's part" Classes="h2" /></DockPanel>
+                        <Border CornerRadius="4" Height="12" Margin="0,8,0,8" Background="{DynamicResource Line}" ClipToBounds="True"><Grid Name="SplitBar"><Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition /><ColumnDefinition /></Grid.ColumnDefinitions><Border Background="#E2A336" /><Border Grid.Column="1" Background="#B0642C" /><Border Grid.Column="2" Background="#4FA58A" /></Grid></Border>
+                        <DockPanel Margin="0,2"><Border Width="10" Height="10" CornerRadius="2" Background="#E2A336" Margin="0,0,8,0" /><TextBlock Name="BondPart" DockPanel.Dock="Right" Classes="small" /><TextBlock Name="BondName" /></DockPanel>
+                        <DockPanel Margin="0,2"><Border Width="10" Height="10" CornerRadius="2" Background="#B0642C" Margin="0,0,8,0" /><TextBlock Name="FeePart" DockPanel.Dock="Right" Classes="small" /><TextBlock Name="FeeName" /></DockPanel>
+                        <DockPanel Margin="0,2"><Border Width="10" Height="10" CornerRadius="2" Background="#4FA58A" Margin="0,0,8,0" /><TextBlock Name="OwnersPart" DockPanel.Dock="Right" Classes="small" /><TextBlock Name="OwnersName" /></DockPanel>
+                    </StackPanel>
+                </Grid>
+            </Border>
+    </StackPanel>
+</UserControl>

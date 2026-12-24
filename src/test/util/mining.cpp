@@ -13,6 +13,7 @@
 #include <key_io.h>
 #include <node/context.h>
 #include <pow.h>
+#include <bitgem/mining/pow_randomx.h>
 #include <primitives/block.h>
 #include <primitives/transaction.h>
 #include <script/script.h>
@@ -67,7 +68,7 @@ std::vector<std::shared_ptr<CBlock>> CreateBlockChain(size_t total_height, const
         block.nBits = params.GenesisBlock().nBits;
         block.nNonce = 0;
 
-        while (!CheckProofOfWork(block.GetHash(), block.nBits, params.GetConsensus())) {
+        while (!CheckHeaderProofOfWork(block, params.GetConsensus())) {
             ++block.nNonce;
             assert(block.nNonce);
         }
@@ -99,11 +100,12 @@ bool BuildChain(const NodeContext& node, const CBlockIndex* pindex,
             CMutableTransaction tx_coinbase{*block.vtx.at(0)};
             tx_coinbase.nLockTime = static_cast<uint32_t>(pindex->nHeight);
             tx_coinbase.vin.at(0).scriptSig = CScript{} << pindex->nHeight + 1;
+            tx_coinbase.vout.at(0).nValue = GetBlockSubsidy(pindex->nHeight + 1, consensus);
             block.vtx.at(0) = MakeTransactionRef(std::move(tx_coinbase));
             block.hashMerkleRoot = BlockMerkleRoot(block);
         }
 
-        while (!CheckProofOfWork(block.GetHash(), block.nBits, consensus)) ++block.nNonce;
+        while (!CheckHeaderProofOfWork(block, consensus)) ++block.nNonce;
 
         chain_block = std::make_shared<CBlock>(std::move(block));
 
@@ -142,7 +144,7 @@ protected:
 
 COutPoint MineBlock(const NodeContext& node, std::shared_ptr<CBlock>& block)
 {
-    while (!CheckProofOfWork(block->GetHash(), block->nBits, Params().GetConsensus())) {
+    while (!CheckHeaderProofOfWork(*block, Params().GetConsensus())) {
         ++block->nNonce;
         assert(block->nNonce);
     }

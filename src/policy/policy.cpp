@@ -318,6 +318,12 @@ bool IsWitnessStandard(const CTransaction& tx, const CCoinsViewCache& mapInputs)
             }
         }
 
+        // Bitgem: witness v3 scripts are standard up to the size of a P2WSH script.
+        if (witnessversion == 3 && witnessprogram.size() == WITNESS_V3_MLDSA_SCRIPT_SIZE && !p2sh) {
+            if (tx.vin[i].scriptWitness.back().size() > MAX_STANDARD_P2WSH_SCRIPT_SIZE) return false;
+            if (tx.vin[i].scriptWitness.size() - 1 > MAX_STANDARD_P2WSH_STACK_ITEMS) return false;
+        }
+
         // Check policy limits for Taproot spends:
         // - MAX_STANDARD_TAPSCRIPT_STACK_ITEM_SIZE limit for stack item size
         // - No annexes

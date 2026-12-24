@@ -1,0 +1,268 @@
+// Copyright (c) 2026-present The Bitgem developers
+// Distributed under the MIT software license, see the accompanying
+// file COPYING or https://opensource.org/license/mit/.
+
+package org.bitgem.wallet
+
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import org.json.JSONObject
+import java.security.SecureRandom
+
+enum class Kind { Received, Sent, Mined }
+
+class Activity(val kind: Kind, val tx: String, val address: String, val value: Long, val fee: Long, val time: Long,
+               val confirmations: Int, val height: Int, val maturing: Boolean)
+
+class Coin(val tx: String, val n: Int, val address: String, val value: Long, val height: Int, val maturing: Boolean)
+
+data class Ui(
+    val ready: Boolean = false,
+    val loading: Boolean = true,
+    val problem: String? = null,
+    val available: Long = 0,
+    val pending: Long = 0,
+    val maturing: Long = 0,
+    val height: Int = 0,
+    val reward: Long = 0,
+    /** ors per virtual byte: slow, normal, fast */
+    val fees: Triple<Double, Double, Double> = Triple(1.0, 1.0, 1.0),
+    val receive: String = "",
+    val activity: List<Activity> = emptyList(),
+)
+
+/** A payment ready to sign. [fee] is part of what leaves the wallet. */
+class Payment(val address: String, val value: Long, val fee: Long, val rate: Double, val inputs: List<TxInput>, val outputs: List<TxOutput>, val usesChange: Boolean) {
+    val total get() = value + fee
+}
+
+/**
+ * The wallet while the app runs, as Core/WalletService.cs on the PC but with a server in place of the node:
+ * it derives 100 addresses ahead on both chains, asks the server for their coins, and signs payments itself.
+ */
+object WalletModel {
+    const val AHEAD = 100
+    private const val MIN_CHANGE = 1000L
+    private const val MAX_INPUTS = 100
+
+    private val _ui = MutableStateFlow(Ui())
+    val ui: StateFlow<Ui> = _ui
+    lateinit var vault: Vault
+    private val own = HashMap<String, Pair<Int, Int>>()
+    private val chains = arrayOf(ArrayList<String>(), ArrayList<String>())
+    private var coins: List<Coin> = emptyList()
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var loop: Job? = null
+    private val net get() = Vault.NET
+
+    /** Opens the wallet of this phone: derives its addresses (a second or two) and starts asking the server. */
+    fun open(v: Vault) {
+        vault = v
+        if (_ui.value.ready || loop != null) return
+        loop = scope.launch {
+            try { derive(0, vault.nextReceive + AHEAD); derive(1, vault.nextChange + AHEAD) }
+            catch (e: Exception) { _ui.value = _ui.value.copy(problem = "Cannot read the keys of this wallet: ${e.message}"); return@launch }
+            _ui.value = _ui.value.copy(ready = true, receive = chains[0][vault.nextReceive])
+            while (isActive) { refresh(); delay(15_000) }
+        }
+    }
+
+    fun close() { loop?.cancel(); loop = null; own.clear(); chains[0].clear(); chains[1].clear(); coins = emptyList(); _ui.value = Ui() }
+
+    fun refreshSoon() { scope.launch { refresh() } }
+
+    private fun derive(chain: Int, count: Int) {
+        if (chains[chain].size >= count) return
+        val entropy = vault.entropy()
+        try {
+            KeyTree(entropy).use { keys ->
+                for (i in chains[chain].size until count) {
+                    val a = Bech32m.encode(net.hrp, keys.keyHash(chain, i))
+                    chains[chain].add(a); own[a] = chain to i
+                }
+            }
+        } finally { entropy.wipe() }
+    }
+
+    @Synchronized
+    private fun refresh() {
+        try {
+            val j = Server(vault.server).wallet(chains[0] + chains[1])
+            val height = j.getInt("height")
+            // Addresses used: the next receive address is the first unused one.
+            val used = j.getJSONArray("used")
+            var receive = vault.nextReceive; var change = vault.nextChange
+            for (k in 0 until used.length()) own[used.getString(k)]?.let { (c, i) -> if (c == 0) receive = maxOf(receive, i + 1) else change = maxOf(change, i + 1) }
+            if (receive != vault.nextReceive || change != vault.nextChange) {
+                vault.nextReceive = receive; vault.nextChange = change
+                derive(0, receive + AHEAD); derive(1, change + AHEAD)
+            }
+            val sent = vault.sent
+            val list = j.getJSONArray("coins")
+            coins = (0 until list.length()).map { list.getJSONObject(it) }.map { Coin(it.getString("tx"), it.getInt("n"), it.getString("address"), it.getLong("value"), it.getInt("height"), it.getBoolean("maturing")) }
+            val txs = j.getJSONArray("txs")
+            val activity = (0 until txs.length()).mapNotNull { read(txs.getJSONObject(it)) }
+            // A payment sent from here that is in a block is no longer waiting.
+            val waiting = activity.filter { it.confirmations == 0 }.map { it.tx }.toSet()
+            if (sent.any { it !in waiting }) vault.sent = sent.filter { it in waiting }.toSet()
+            val f = j.getJSONObject("fees")
+            _ui.value = _ui.value.copy(
+                loading = false, problem = null, height = height, reward = j.getLong("reward"),
+                available = coins.filter { spendable(it) }.sumOf { it.value },
+                pending = coins.filter { it.height < 0 && !spendable(it) && !it.maturing }.sumOf { it.value },
+                maturing = coins.filter { it.maturing }.sumOf { it.value },
+                fees = Triple(maxOf(1.0, f.getDouble("slow")), maxOf(1.0, f.getDouble("normal")), maxOf(1.0, f.getDouble("fast"))),
+                receive = chains[0][vault.nextReceive], activity = activity,
+            )
+        } catch (e: WalletException) {
+            _ui.value = _ui.value.copy(loading = false, problem = e.message)
+        } catch (e: Exception) {
+            _ui.value = _ui.value.copy(loading = false, problem = "The Bitgem server gave an answer this app cannot read.")
+        }
+    }
+
+    /** Coins in a block, and the change of payments sent from this phone. Others' waiting payments may still be taken back. */
+    private fun spendable(c: Coin) = !c.maturing && (c.height >= 0 || c.tx in vault.sent)
+
+    private fun read(t: JSONObject): Activity? {
+        val ins = t.getJSONArray("ins"); val outs = t.getJSONArray("outs")
+        var fromMe = 0L; var toMe = 0L; var toMeAddress = ""; var other = ""
+        for (k in 0 until ins.length()) { val i = ins.getJSONObject(k); if (own.containsKey(i.optString("address"))) fromMe += i.getLong("value") }
+        for (k in 0 until outs.length()) {
+            val o = outs.getJSONObject(k); val a = o.optString("address")
+            if (own.containsKey(a)) { toMe += o.getLong("value"); if (toMeAddress.isEmpty()) toMeAddress = a } else if (other.isEmpty()) other = a
+        }
+        val conf = t.getInt("confirmations"); val fee = t.getLong("fee")
+        val kind = when { t.getBoolean("coinbase") -> Kind.Mined; fromMe > 0 -> Kind.Sent; else -> Kind.Received }
+        val value = if (kind == Kind.Sent) fromMe - toMe - fee else toMe
+        if (value <= 0 && kind != Kind.Sent) return null
+        return Activity(kind, t.getString("id"), if (kind == Kind.Sent) other.ifEmpty { toMeAddress } else toMeAddress, value, if (kind == Kind.Sent) fee else 0,
+            t.getLong("time"), conf, t.getInt("height"), kind == Kind.Mined && conf < 100)
+    }
+
+    /** What the activity list says about a payment, as on the PC. */
+    fun state(a: Activity): String {
+        val need = Finality.blocks(a.value, _ui.value.reward, vault.finalTimes)
+        return when {
+            a.maturing -> "Ready in ${maxOf(1, 101 - a.confirmations)} blocks"
+            a.confirmations == 0 -> "Waiting for a block"
+            a.kind == Kind.Mined -> "Confirmed"
+            a.confirmations < need -> "${a.confirmations} of $need confirmations"
+            else -> "Confirmed"
+        }
+    }
+
+    /** Chooses coins and the fee, as PlanAsync on the PC. A null value sends everything. */
+    fun plan(address: String, value: Long?, rate: Double): Payment {
+        val to = Bech32m.decode(address, net)
+        val list = coins.filter { spendable(it) }.sortedByDescending { it.value }
+            .map { TxInput(it.tx, it.n, it.value, Bech32m.decode(it.address, net)) }
+        val perK = Math.ceil(rate * 1000).toLong()
+        fun fee(inputs: Int, outputs: Int) = (Transaction.virtualSize(inputs, outputs) * perK + 999) / 1000
+        if (list.isEmpty()) throw WalletException("There is nothing to send in this wallet yet.")
+        if (value == null) {
+            val all = list.take(MAX_INPUTS)
+            val f = fee(all.size, 1)
+            val rest = all.sumOf { it.value } - f
+            if (rest < MIN_CHANGE) throw WalletException("The balance is smaller than the network fee.")
+            return Payment(address.trim(), rest, f, rate, all, listOf(TxOutput(rest, to)), false)
+        }
+        if (value < MIN_CHANGE) throw WalletException("The smallest payment is ${Amount.format(MIN_CHANGE)} GEM.")
+        var sum = 0L
+        for (n in 1..minOf(list.size, MAX_INPUTS)) {
+            sum += list[n - 1].value
+            if (sum < value + fee(n, 1)) continue
+            val inputs = list.take(n)
+            val change = sum - value - fee(n, 2)
+            if (change < MIN_CHANGE) return Payment(address.trim(), value, sum - value, rate, inputs, listOf(TxOutput(value, to)), false)
+            val outputs = mutableListOf(TxOutput(value, to), TxOutput(change, Bech32m.decode(chains[1][vault.nextChange], net)))
+            if (SecureRandom().nextBoolean()) outputs.reverse() // do not show which output is the change
+            return Payment(address.trim(), value, fee(n, 2), rate, inputs, outputs, true)
+        }
+        if (list.size > MAX_INPUTS && list.sumOf { it.value } > value) throw WalletException("This payment needs too many small coins at once. Send it in smaller parts.")
+        throw WalletException("Not enough GEM. With the network fee this needs ${Amount.format(value + fee(list.size, 1))} GEM.")
+    }
+
+    /** Signs and sends. Returns the transaction id. */
+    fun send(p: Payment, note: String): String {
+        val entropy = vault.entropy()
+        val raw = try {
+            KeyTree(entropy).use { keys -> Transaction(p.inputs, p.outputs).sign { i -> val (c, n) = own[Bech32m.encode(net.hrp, i.keyHash)]!!; keys.seed(c, n) } }
+        } finally { entropy.wipe() }
+        val id = try { Server(vault.server).send(raw) }
+        catch (e: WalletException) { throw WalletException("The network did not accept the payment, and no coins were sent. (${e.message})") }
+        vault.sent = vault.sent + id
+        if (note.isNotBlank()) vault.setNote(id, note.trim())
+        if (p.usesChange) { vault.nextChange = vault.nextChange + 1; derive(1, vault.nextChange + AHEAD) }
+        refreshSoon()
+        return id
+    }
+
+    /** The address for bonds and their reward, the first one, as StakeOwner on the PC. */
+    fun stakeAddress(): String = chains[0][0]
+
+    /**
+     * Makes this wallet a validator that signs on the PC behind [link]: the PC's node writes the scripts, this phone checks
+     * where the GEM go, signs and sends. False when the bond was there already and the PC only got its keys again.
+     */
+    fun bond(link: MinerLink, o: BondOrder): Boolean {
+        val owner = stakeAddress(); val hash = Bech32m.decode(owner, net)
+        if (o.owner != owner) throw WalletException("This is not the validator address of this wallet.")
+        val entropy = vault.entropy()
+        try {
+            KeyTree(entropy).use { keys ->
+                for (n in 0 until 4) {
+                    val sign = keys.validatorSeed(0, n); val pay = keys.validatorSeed(1, n)
+                    try {
+                        val made = link.ask(JSONObject().put("sign", sign.hex()).put("pay", pay.hex()))
+                        if (made.has("next")) continue
+                        if (made.has("have")) return false
+                        val lock = made.getString("lock").unhex(); val record = made.getString("record").unhex()
+                        val named = if (made.has("name")) made.getString("name").unhex() else null
+                        // Whatever the PC says: the GEM stay this wallet's own, the reward goes where this phone showed, and the records carry no GEM.
+                        if (!record.hex().contains(hash.hex() + Bech32m.decode(o.reward, net).hex()) || !lock.contentEquals(BondOrder.lockScript(hash)) || record.firstOrNull() != 0x6a.toByte() || named != null && named.firstOrNull() != 0x6a.toByte())
+                            throw WalletException("Bitgem Miner did not send a bond of this wallet. Nothing was locked.")
+                        val outputs = mutableListOf(TxOutput(o.bond, hash, lock), TxOutput(0, hash, record))
+                        if (named != null) outputs.add(TxOutput(0, hash, named))
+                        outputs.add(TxOutput(BondOrder.FEES, sha256(Mldsa.publicKey(pay)!!)))
+                        send(planBond(owner, outputs), "Stake: bond of a validator")
+                        try { link.ask(JSONObject().put("sent", 1)) }
+                        catch (e: WalletException) { throw WalletException("The GEM are locked for your address, but the PC did not get the key. Scan its code again.") }
+                        return true
+                    } finally { sign.wipe(); pay.wipe() }
+                }
+            }
+        } finally { entropy.wipe() }
+        throw WalletException("This wallet cannot be a validator any more. Make a new wallet for it.")
+    }
+
+    /** The network takes a bond only with a coin of the validator address in the same payment; without one a little GEM goes there first. */
+    private fun planBond(owner: String, outputs: List<TxOutput>): Payment {
+        refresh()
+        val rate = _ui.value.fees.second
+        val value = outputs.sumOf { it.value }
+        fun first() = coins.filter { spendable(it) && it.address == owner }.maxByOrNull { it.value }
+        if (coins.filter { spendable(it) }.sumOf { it.value } < value + Amount.COIN / 10) throw WalletException("Not enough GEM. A validator needs ${Amount.format(value + Amount.COIN / 10)} GEM with the fees.")
+        if (first() == null) {
+            send(plan(owner, Amount.COIN / 100, rate), "Stake: a little GEM for the validator address")
+            for (i in 0 until 15) { Thread.sleep(1000); refresh(); if (first() != null) break }
+        }
+        val mine = first() ?: throw WalletException("The validator address has no GEM yet. Try again in a moment.")
+        val list = (listOf(mine) + coins.filter { spendable(it) && it !== mine }.sortedByDescending { it.value }).map { TxInput(it.tx, it.n, it.value, Bech32m.decode(it.address, net)) }
+        val perK = Math.ceil(rate * 1000).toLong()
+        val extra = outputs.sumOf { o -> o.raw?.let { it.size + (if (it.size < 253) 1L else 3L) + 8 - 43 } ?: 0L }
+        var sum = 0L
+        for (n in 1..minOf(list.size, MAX_INPUTS)) {
+            sum += list[n - 1].value
+            val fee = ((Transaction.virtualSize(n, outputs.size + 1) + extra) * perK + 999) / 1000
+            val change = sum - value - fee
+            if (change < MIN_CHANGE) continue
+            return Payment(owner, value, fee, rate, list.take(n), outputs + TxOutput(change, Bech32m.decode(chains[1][vault.nextChange], net)), true)
+        }
+        throw WalletException("This wallet has too little GEM, or in too many small coins. Send yourself the GEM in one payment first.")
+    }
+
+    /** New words for a new wallet: 24 words, 256 bits. */
+    fun newEntropy(): ByteArray = ByteArray(32).also { SecureRandom().nextBytes(it) }
+}

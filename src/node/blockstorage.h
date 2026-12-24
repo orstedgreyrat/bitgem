@@ -407,6 +407,9 @@ public:
     /** Attempt to stay below this number of bytes of block files. */
     [[nodiscard]] uint64_t GetPruneTarget() const { return m_opts.prune_target; }
     static constexpr auto PRUNE_TARGET_MANUAL{std::numeric_limits<uint64_t>::max()};
+    //! Bitgem: keep the blocks from the newest balance list at least a year deep, delete older ones (-keepyear, bitgem/consensus/balances.h).
+    static constexpr auto PRUNE_TARGET_YEAR{std::numeric_limits<uint64_t>::max() - 1};
+    [[nodiscard]] bool IsKeepYear() const { return m_opts.prune_target == PRUNE_TARGET_YEAR; }
 
     [[nodiscard]] bool LoadingBlocks() const { return m_importing || !m_blockfiles_indexed; }
 

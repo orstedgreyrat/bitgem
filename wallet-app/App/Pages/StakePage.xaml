@@ -1,0 +1,77 @@
+<UserControl x:Class="Bitgem.Wallet.App.Pages.StakePage" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:l="clr-namespace:Bitgem.Wallet.App">
+    <ScrollViewer VerticalScrollBarVisibility="Auto" Focusable="False"><StackPanel Margin="34,26,34,30">
+        <TextBlock Text="Stake" Style="{StaticResource H1}" />
+        <TextBlock Style="{StaticResource Hint}" TextWrapping="Wrap" Margin="0,-6,0,16" Text="Lock GEM in tickets of 100 GEM. They stay at your own address; nobody else can move them. Tickets help make blocks final and earn part of each block." />
+        <Grid Margin="0,0,0,18">
+            <Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="14" /><ColumnDefinition /><ColumnDefinition Width="14" /><ColumnDefinition /></Grid.ColumnDefinitions>
+            <Border Style="{StaticResource Box}" Padding="16,12"><StackPanel><TextBlock Text="Locked in tickets" Foreground="{DynamicResource Mute}" /><TextBlock x:Name="Locked" FontSize="20" Text="-" Typography.NumeralAlignment="Tabular" TextTrimming="CharacterEllipsis" /></StackPanel></Border>
+            <Border Grid.Column="2" Style="{StaticResource Box}" Padding="16,12"><StackPanel><TextBlock Text="Reward so far" Foreground="{DynamicResource Mute}" /><TextBlock x:Name="Reward" FontSize="20" Text="-" Foreground="{DynamicResource In}" Typography.NumeralAlignment="Tabular" TextTrimming="CharacterEllipsis" /></StackPanel></Border>
+            <Border Grid.Column="4" Style="{StaticResource Box}" Padding="16,12"><StackPanel><TextBlock Text="Network" Foreground="{DynamicResource Mute}" /><TextBlock x:Name="NetState" FontSize="20" Text="-" TextTrimming="CharacterEllipsis" /></StackPanel></Border>
+        </Grid>
+        <Grid><Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="24" /><ColumnDefinition /></Grid.ColumnDefinitions>
+            <Border Style="{StaticResource Box}" VerticalAlignment="Top"><StackPanel>
+                <TextBlock Text="New tickets" Style="{StaticResource H2}" Margin="0,0,0,10" />
+                <Grid><Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="10" /><ColumnDefinition Width="196" /></Grid.ColumnDefinitions>
+                    <TextBox x:Name="Value" Height="40" MaxLength="12" Tag="GEM, whole 100s" TextChanged="Changed" AutomationProperties.Name="GEM to lock" />
+                    <ComboBox x:Name="LockTime" Grid.Column="2" Height="40" SelectionChanged="Changed" AutomationProperties.Name="Lock time" />
+                </Grid>
+                <TextBlock x:Name="ValueHint" Style="{StaticResource Hint}" TextWrapping="Wrap" Margin="0,6,0,12" MinHeight="17" />
+                <TextBlock Text="Validator" Style="{StaticResource Label}" />
+                <Border BorderBrush="{DynamicResource Line}" BorderThickness="1" CornerRadius="8">
+                    <StackPanel>
+                        <DockPanel Margin="12,8"><TextBlock DockPanel.Dock="Right" Text="Support · Fee · Signed" Foreground="{DynamicResource Mute}" /><TextBlock Text="Name" Foreground="{DynamicResource Mute}" /></DockPanel>
+                        <ListBox x:Name="Validators" MaxHeight="220" BorderThickness="0" Background="Transparent" SelectionChanged="Changed" AutomationProperties.Name="Validators" HorizontalContentAlignment="Stretch" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                            <!-- The usual one turns white behind a question. -->
+                            <ListBox.Template><ControlTemplate TargetType="ListBox"><ScrollViewer Focusable="False" VerticalScrollBarVisibility="Auto"><ItemsPresenter /></ScrollViewer></ControlTemplate></ListBox.Template>
+                            <ListBox.ItemContainerStyle><Style TargetType="ListBoxItem">
+                                <Setter Property="Foreground" Value="{DynamicResource Ink}" />
+                                <Setter Property="FocusVisualStyle" Value="{StaticResource Focus}" />
+                                <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListBoxItem">
+                                    <Border x:Name="B" Background="Transparent" BorderBrush="Transparent" BorderThickness="1" CornerRadius="6" Padding="6,5" Margin="4,0,4,4"><ContentPresenter /></Border>
+                                    <ControlTemplate.Triggers>
+                                        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="B" Property="Background" Value="{DynamicResource Hover}" /></Trigger>
+                                        <Trigger Property="IsSelected" Value="True"><Setter TargetName="B" Property="Background" Value="{DynamicResource Soft}" /><Setter TargetName="B" Property="BorderBrush" Value="{DynamicResource Brand}" /></Trigger>
+                                        <Trigger Property="IsEnabled" Value="False"><Setter TargetName="B" Property="Opacity" Value="0.5" /></Trigger>
+                                    </ControlTemplate.Triggers>
+                                </ControlTemplate></Setter.Value></Setter>
+                            </Style></ListBox.ItemContainerStyle>
+                        </ListBox>
+                        <TextBlock x:Name="NoValidators" Style="{StaticResource Hint}" TextWrapping="Wrap" Margin="12,4,12,12" Visibility="Collapsed" Text="There is no validator yet. Tickets need one to count; validators lock at least 10,000 GEM of their own." />
+                    </StackPanel>
+                </Border>
+                <TextBlock x:Name="Error" Style="{StaticResource Error}" Text="" Margin="0,10,0,0" TextWrapping="Wrap" />
+                <Button x:Name="Ok" Style="{StaticResource Primary}" Content="Lock GEM in tickets" Margin="0,10,0,0" IsEnabled="False" Click="Review" />
+            </StackPanel></Border>
+            <StackPanel Grid.Column="2"><Border Style="{StaticResource Box}"><StackPanel>
+                <TextBlock Text="Your tickets" Style="{StaticResource H2}" Margin="0,0,0,10" />
+                <StackPanel x:Name="Tickets" />
+                <TextBlock Style="{StaticResource Hint}" TextWrapping="Wrap" Margin="0,10,0,0" Text="A new ticket counts one day after its block. When its lock ends, its GEM and its reward can be spent again." />
+            </StackPanel></Border>
+            <Border Style="{StaticResource Box}" Margin="0,18,0,0"><StackPanel>
+                <TextBlock Text="Your validator" Style="{StaticResource H2}" Margin="0,0,0,6" />
+                <StackPanel x:Name="NoValidator">
+                    <TextBlock x:Name="NoValidatorText" Style="{StaticResource Hint}" TextWrapping="Wrap" />
+                    <Button x:Name="BecomeButton" Content="Become a validator" HorizontalAlignment="Left" Margin="0,12,0,0" Click="BecomeHere" />
+                </StackPanel>
+                <StackPanel x:Name="OwnValidator" Visibility="Collapsed">
+                    <DockPanel><TextBlock x:Name="OwnReward" DockPanel.Dock="Right" Foreground="{DynamicResource In}" Typography.NumeralAlignment="Tabular" Margin="12,0,0,0" /><TextBlock x:Name="OwnName" TextTrimming="CharacterEllipsis" /></DockPanel>
+                    <TextBlock x:Name="OwnLine" Style="{StaticResource Hint}" TextWrapping="Wrap" />
+                    <TextBlock x:Name="OwnPaid" Style="{StaticResource Hint}" TextWrapping="Wrap" />
+                    <Border BorderBrush="{DynamicResource Line}" BorderThickness="0,1,0,0" Margin="0,12,0,0" Padding="0,10,0,0"><StackPanel>
+                        <DockPanel><TextBlock x:Name="OwnRedeem" DockPanel.Dock="Right" FontFamily="{StaticResource Mono}" FontSize="12.5" VerticalAlignment="Center" /><TextBlock Text="Validator address" Foreground="{DynamicResource Mute}" /></DockPanel>
+                        <DockPanel Margin="0,4,0,0"><TextBlock x:Name="OwnPays" DockPanel.Dock="Right" FontFamily="{StaticResource Mono}" FontSize="12.5" VerticalAlignment="Center" /><TextBlock Text="Reward address" Foreground="{DynamicResource Mute}" /></DockPanel>
+                    </StackPanel></Border>
+                    <Border BorderBrush="{DynamicResource Line}" BorderThickness="0,1,0,0" Margin="0,12,0,0" Padding="0,12,0,0">
+                        <DockPanel><l:Switch x:Name="RenewSwitch" DockPanel.Dock="Right" VerticalAlignment="Center" Margin="16,0,0,0" AutomationProperties.Name="Renew by itself" /><StackPanel><TextBlock Text="Renew by itself" Style="{StaticResource H2}" /><TextBlock x:Name="RenewHint" Style="{StaticResource Hint}" TextWrapping="Wrap" /></StackPanel></DockPanel>
+                    </Border>
+                    <Border BorderBrush="{DynamicResource Line}" BorderThickness="0,1,0,0" Margin="0,12,0,0" Padding="0,12,0,0">
+                        <DockPanel><Button x:Name="RedeemButton" Content="Redeem" DockPanel.Dock="Right" VerticalAlignment="Center" Margin="16,0,0,0" Padding="14,0" MinHeight="32" Click="RedeemOrTake" /><StackPanel><TextBlock Text="Redeem the bond" Style="{StaticResource H2}" /><TextBlock x:Name="RedeemHint" Style="{StaticResource Hint}" TextWrapping="Wrap" /></StackPanel></DockPanel>
+                    </Border>
+                    <Border x:Name="KeyRow" BorderBrush="{DynamicResource Line}" BorderThickness="0,1,0,0" Margin="0,12,0,0" Padding="0,12,0,0">
+                        <StackPanel><TextBlock Text="Validator key" Style="{StaticResource H2}" /><TextBlock Style="{StaticResource Hint}" TextWrapping="Wrap" Text="Made from this wallet, for Bitgem Miner. Never use it on two PCs." /><StackPanel Orientation="Horizontal" Margin="0,8,0,0"><Button x:Name="KeyHere" Content="Use on this PC" Padding="14,0" MinHeight="32" Margin="0,0,8,0" Click="UseKeyHere" /><Button x:Name="KeyFile" Content="Save for another PC" Padding="14,0" MinHeight="32" Click="SaveKey" /></StackPanel></StackPanel>
+                    </Border>
+                </StackPanel>
+            </StackPanel></Border></StackPanel>
+        </Grid>
+    </StackPanel></ScrollViewer>
+</UserControl>

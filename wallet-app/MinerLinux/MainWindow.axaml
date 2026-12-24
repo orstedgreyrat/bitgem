@@ -1,0 +1,217 @@
+<!-- Copyright (c) 2026-present The Bitgem developers. Distributed under the MIT software license. -->
+<!-- The window of the Windows app (Miner/MainWindow.xaml), row by row. Linux draws the title bar itself. -->
+<Window xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:m="clr-namespace:Bitgem.Miner" xmlns:w="clr-namespace:Bitgem.Wallet;assembly=Bitgem.Wallet.Core"
+        x:Class="Bitgem.Miner.MainWindow" x:DataType="m:MainWindow"
+        Title="Bitgem Miner" Icon="avares://BitgemMiner/miner-logo.png" Width="1080" Height="684" MinWidth="1040" MinHeight="604" WindowStartupLocation="CenterScreen"
+        FontFamily="{StaticResource Body}" FontSize="14">
+    <Grid Name="Root" Background="{DynamicResource Win}">
+        <Grid Name="Body">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="228" /><ColumnDefinition /></Grid.ColumnDefinitions>
+            <!-- The side of Bitgem Wallet (App/MainWindow.xaml): what goes on, the pages, the network. -->
+            <Border Background="{DynamicResource Side}" Padding="10,8,10,10">
+                <DockPanel>
+                    <Border DockPanel.Dock="Top" Classes="box" Padding="14,9" Margin="0,0,0,14"><StackPanel><TextBlock Name="SideSpeed" FontWeight="SemiBold" /><StackPanel Orientation="Horizontal"><Ellipse Name="SideDot" Width="7" Height="7" Margin="0,1,6,0" VerticalAlignment="Center" /><TextBlock Name="SideState" FontSize="12" Foreground="{DynamicResource Mute}" /></StackPanel></StackPanel></Border>
+                    <StackPanel DockPanel.Dock="Top">
+                        <Button Name="AloneButton" Classes="nav" Click="ChooseAlone" AutomationProperties.Name="Mine alone"><StackPanel Orientation="Horizontal"><Path Classes="icon" Data="{StaticResource IconAlone}" Margin="0,0,12,0" /><TextBlock Text="Mine alone" VerticalAlignment="Center" /></StackPanel></Button>
+                        <Button Name="TogetherButton" Classes="nav" Click="ChooseTogether" AutomationProperties.Name="Mine together"><StackPanel Orientation="Horizontal"><Path Classes="icon" Data="{StaticResource IconTogether}" Margin="0,0,12,0" /><TextBlock Text="Mine together" VerticalAlignment="Center" /></StackPanel></Button>
+                        <Button Name="PoolButton" Classes="nav" Click="ChoosePool" AutomationProperties.Name="Mine pool"><StackPanel Orientation="Horizontal"><Path Classes="icon" Data="{StaticResource IconPool}" Margin="0,0,12,0" /><TextBlock Text="Mine pool" VerticalAlignment="Center" /></StackPanel></Button>
+                        <Button Name="ValidatorButton" Classes="nav" Click="ChooseValidator" AutomationProperties.Name="Validator"><StackPanel Orientation="Horizontal"><Path Classes="icon" Data="{StaticResource IconValidator}" Margin="0,0,12,0" /><TextBlock Text="Validator" VerticalAlignment="Center" /></StackPanel></Button>
+                        <Button Name="LogButton" Classes="nav" Click="ChooseLog" AutomationProperties.Name="Mining log"><StackPanel Orientation="Horizontal"><Path Classes="icon" Data="{StaticResource IconActivity}" Margin="0,0,12,0" /><TextBlock Text="Mining log" VerticalAlignment="Center" /></StackPanel></Button>
+                    </StackPanel>
+                    <Border DockPanel.Dock="Bottom" BorderBrush="{DynamicResource Line}" BorderThickness="0,1,0,0" Margin="2,8,2,0" Padding="10,10,4,2">
+                        <StackPanel><TextBlock Name="NetName" FontSize="12" FontWeight="SemiBold" /><TextBlock Name="NetState" FontSize="12" Foreground="{DynamicResource Mute}" TextWrapping="Wrap" /><TextBlock Name="Warning" FontSize="12" Foreground="{DynamicResource Mute}" TextWrapping="Wrap" Text="Practice coins without value" /></StackPanel>
+                    </Border>
+                    <StackPanel DockPanel.Dock="Bottom">
+                        <Button Name="SettingsButton" Classes="nav" Click="ChooseSettings" AutomationProperties.Name="Settings"><StackPanel Orientation="Horizontal"><Path Classes="icon" Data="{StaticResource IconSettings}" Margin="0,0,12,0" /><TextBlock Text="Settings" VerticalAlignment="Center" /></StackPanel></Button>
+                        <Button Name="LockButton" Classes="nav" Click="LockClick" AutomationProperties.Name="Lock"><StackPanel Orientation="Horizontal"><Path Classes="icon" Data="{StaticResource IconLock}" Margin="0,0,12,0" /><TextBlock Text="Lock" VerticalAlignment="Center" /></StackPanel></Button>
+                        <Button Name="DonateButton" Classes="nav" Click="Donate" AutomationProperties.Name="Donate"><StackPanel Orientation="Horizontal"><Path Classes="icon" Data="{StaticResource IconDonate}" Margin="0,0,12,0" /><TextBlock Text="Donate" VerticalAlignment="Center" /></StackPanel></Button>
+                    </StackPanel>
+                    <Grid />
+                </DockPanel>
+            </Border>
+            <!-- Mine alone, Mine together, Mine pool and Validator: the validator has its half of the card, and its own page below the figures. -->
+            <ScrollViewer Grid.Column="1" Name="MinePage" VerticalScrollBarVisibility="Auto" AllowAutoHide="False"><StackPanel Margin="34,26,34,26">
+                <TextBlock Name="PageTitle" Classes="h1" />
+                <TextBlock Name="ModeHint" Classes="small" TextWrapping="Wrap" Margin="0,-6,0,16" />
+                <Grid Name="CardPart" Height="212">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="0" /></Grid.ColumnDefinitions>
+                            <m:Facets Grid.ColumnSpan="2" />
+                            <m:Glint Name="Glint" Grid.ColumnSpan="2" Opacity="0" IsHitTestVisible="False" />
+                    <Border Name="Flash" Grid.ColumnSpan="2" CornerRadius="10" Background="#F7D48A" Opacity="0" IsHitTestVisible="False" />
+                    <Border Name="Shade" CornerRadius="10" Background="#8c3b3833" />
+                    <Grid Margin="24,20">
+                        <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition /></Grid.RowDefinitions>
+                        <DockPanel><Ellipse Name="Dot" Width="8" Height="8" Fill="White" Margin="0,6,8,0" VerticalAlignment="Top" /><TextBlock Name="StateText" Foreground="White" TextWrapping="Wrap" TextTrimming="CharacterEllipsis" MaxHeight="40" /></DockPanel>
+                        <StackPanel Grid.Row="1" Orientation="Horizontal"><TextBlock Name="Big" Foreground="White" FontSize="40" FontWeight="SemiBold" /><TextBlock Name="Unit" Foreground="White" FontSize="21" Margin="9,0,0,6" VerticalAlignment="Bottom" /></StackPanel>
+                        <TextBlock Grid.Row="2" Name="Sample" Foreground="#F1D9AD" FontFamily="{StaticResource Mono}" FontSize="12" Margin="2,2,0,0" VerticalAlignment="Top" TextTrimming="CharacterEllipsis" />
+                        <Border Grid.Row="2" Name="Bar" Width="250" Height="6" CornerRadius="3" Background="#40ffffff" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="2,8,0,0"><Border Name="BarFill" CornerRadius="3" Background="White" HorizontalAlignment="Left" Width="0" /></Border>
+                        <Button Grid.Row="2" Name="StartStop" Classes="start" HorizontalAlignment="Left" VerticalAlignment="Bottom" Click="StartOrStop" />
+                        <StackPanel Grid.Row="2" HorizontalAlignment="Right" VerticalAlignment="Bottom"><TextBlock Name="SideText" Foreground="White" FontSize="13" HorizontalAlignment="Right" /><TextBlock Name="Earned" Foreground="White" FontSize="18" FontWeight="SemiBold" HorizontalAlignment="Right" /></StackPanel>
+                    </Grid>
+                    <Border Grid.Column="1" Name="HalfSlot" BorderBrush="#40ffffff" BorderThickness="1,0,0,0" IsVisible="False" />
+                </Grid>
+                <Grid Name="FiguresPart" Margin="0,12,0,0">
+                    <Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="12" /><ColumnDefinition /><ColumnDefinition Width="12" /><ColumnDefinition /></Grid.ColumnDefinitions>
+                    <Border Classes="box" Padding="16,11"><StackPanel><TextBlock Name="AverageLabel" Classes="small" TextTrimming="CharacterEllipsis" /><TextBlock Name="Average" Classes="figure" TextTrimming="CharacterEllipsis" /></StackPanel></Border>
+                    <Border Grid.Column="2" Classes="box" Padding="16,11"><StackPanel><TextBlock Name="RewardLabel" Classes="small" TextTrimming="CharacterEllipsis" /><TextBlock Name="Reward" Classes="figure" TextTrimming="CharacterEllipsis" /></StackPanel></Border>
+                    <Border Grid.Column="4" Classes="box" Padding="16,11"><StackPanel><TextBlock Name="PartLabel" Classes="small" TextTrimming="CharacterEllipsis" /><TextBlock Name="Part" Classes="figure" TextTrimming="CharacterEllipsis" /></StackPanel></Border>
+                </Grid>
+                <Border Name="PoolsPart" Classes="box" Padding="18,16" Margin="0,14,0,0" IsVisible="False"><StackPanel>
+                    <TextBlock Text="Choose a pool" Classes="h2" />
+                    <TextBlock Name="PoolsNone" Foreground="{DynamicResource Mute}" TextWrapping="Wrap" Margin="0,8,0,0" />
+                    <ScrollViewer MaxHeight="280" VerticalScrollBarVisibility="Auto" Margin="0,2,0,0">
+                        <ItemsControl Name="Pools"><ItemsControl.ItemTemplate><DataTemplate x:DataType="w:PoolRow">
+                            <Border Height="56" BorderBrush="{DynamicResource Line}" BorderThickness="0,0,0,1">
+                                <DockPanel VerticalAlignment="Center">
+                                    <TextBlock DockPanel.Dock="Right" Text="Joined" Width="78" TextAlignment="Center" FontWeight="SemiBold" Foreground="{DynamicResource In}" VerticalAlignment="Center" Margin="12,0,4,0" IsVisible="{Binding On}" />
+                                    <Button DockPanel.Dock="Right" Content="Join" Height="32" Width="78" Padding="0" VerticalAlignment="Center" Margin="12,0,4,0" Click="JoinPool" IsVisible="{Binding !On}" />
+                                    <StackPanel><TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" /><TextBlock Text="{Binding Detail}" Classes="small" TextTrimming="CharacterEllipsis" /></StackPanel>
+                                </DockPanel>
+                            </Border>
+                        </DataTemplate></ItemsControl.ItemTemplate></ItemsControl>
+                    </ScrollViewer>
+                </StackPanel></Border>
+                <Grid Name="MineRow" Margin="0,14,0,0">
+                    <Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="14" /><ColumnDefinition /></Grid.ColumnDefinitions>
+                    <Border Classes="box" Padding="18,16" VerticalAlignment="Top">
+                        <StackPanel>
+                            <TextBlock Text="Pay to this GEM address" Classes="label" />
+                            <DockPanel>
+                                <Button Name="AddressButton" DockPanel.Dock="Right" Height="40" Margin="8,0,0,0" Click="PasteOrChange" />
+                                <Panel>
+                                    <TextBox Name="Address" FontFamily="{StaticResource Mono}" FontSize="12.5" />
+                                    <Border Name="Underline" Height="2" CornerRadius="0,0,6,6" VerticalAlignment="Bottom" Background="{DynamicResource Mute}" IsHitTestVisible="False" />
+                                </Panel>
+                            </DockPanel>
+                            <TextBlock Name="AddressHint" Classes="small" TextWrapping="Wrap" Margin="0,5,0,0" />
+                            <Border Name="ThreadsHome" BorderBrush="{DynamicResource Line}" BorderThickness="0,1,0,0" Margin="0,14,0,0" Padding="0,14,0,0">
+                                <StackPanel Name="ThreadsPart">
+                                <DockPanel><TextBlock Name="ThreadCount" DockPanel.Dock="Right" FontWeight="SemiBold" /><TextBlock Text="Threads" Classes="h2" /></DockPanel>
+                                <Slider Name="Threads" Theme="{StaticResource Slim}" Minimum="1" SmallChange="1" LargeChange="2" IsSnapToTickEnabled="True" TickFrequency="1" Margin="0,8,0,0" />
+                                <TextBlock Name="ThreadHint" Classes="small" TextWrapping="Wrap" Margin="0,4,0,0" />
+                            </StackPanel>
+                            </Border>
+                        </StackPanel>
+                    </Border>
+                    <Border Grid.Column="2" Name="BlocksHome" VerticalAlignment="Top">
+                    <!-- On the validator page this list stands beside the signed blocks. -->
+                    <Border Name="BlocksPart" Classes="box" Padding="18,16" VerticalAlignment="Top"><DockPanel>
+                    <StackPanel Name="SharesPart" DockPanel.Dock="Top" Margin="0,0,0,8">
+                        <TextBlock Text="Shares you found" Classes="h2" />
+                        <TextBlock Name="SharesNone" Foreground="{DynamicResource Mute}" TextWrapping="Wrap" Margin="0,8,0,6" />
+                        <ItemsControl Name="Shares"><ItemsControl.ItemTemplate><DataTemplate x:DataType="m:BlockRow">
+                            <Border Height="48" BorderBrush="{DynamicResource Line}" BorderThickness="0,0,0,1">
+                                <DockPanel VerticalAlignment="Center">
+                                    <TextBlock DockPanel.Dock="Right" Text="{Binding Value}" FontWeight="SemiBold" VerticalAlignment="Center" Margin="12,0,4,0" />
+                                    <StackPanel><TextBlock Text="{Binding Title}" FontWeight="SemiBold" /><TextBlock Text="{Binding Detail}" Classes="small" TextTrimming="CharacterEllipsis" /></StackPanel>
+                                </DockPanel>
+                            </Border>
+                        </DataTemplate></ItemsControl.ItemTemplate></ItemsControl>
+                    </StackPanel>
+                    <TextBlock Name="BlocksTitle" DockPanel.Dock="Top" Classes="h2" />
+                    <TextBlock Name="None" DockPanel.Dock="Top" Foreground="{DynamicResource Mute}" TextWrapping="Wrap" Margin="0,8,0,0" />
+                    <ScrollViewer MaxHeight="224" VerticalScrollBarVisibility="Auto" Margin="0,2,0,0">
+                        <ItemsControl Name="Blocks"><ItemsControl.ItemTemplate><DataTemplate x:DataType="m:BlockRow">
+                            <Border Height="56" BorderBrush="{DynamicResource Line}" BorderThickness="0,0,0,1">
+                                <DockPanel VerticalAlignment="Center">
+                                    <TextBlock DockPanel.Dock="Right" Text="{Binding Value}" Classes="value" Classes.lost="{Binding !Counts}" FontWeight="SemiBold" VerticalAlignment="Center" Margin="12,0,4,0" />
+                                    <StackPanel><TextBlock Text="{Binding Title}" FontWeight="SemiBold" /><TextBlock Text="{Binding Detail}" Classes="small" TextTrimming="CharacterEllipsis" /></StackPanel>
+                                </DockPanel>
+                            </Border>
+                        </DataTemplate></ItemsControl.ItemTemplate></ItemsControl>
+                    </ScrollViewer>
+                    </DockPanel></Border>
+                    </Border>
+                </Grid>
+                <m:ValidatorPage Name="ValidatorPart" IsVisible="False" />
+            </StackPanel></ScrollViewer>
+            <DockPanel Grid.Column="1" Name="LogPart" Margin="34,26,34,22" IsVisible="False">
+                <DockPanel DockPanel.Dock="Top" Margin="0,0,0,10">
+                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Top">
+                        <Button Content="Copy" Height="32" Padding="14,0" Click="CopyLog" />
+                        <Button Content="Open log file" Height="32" Padding="14,0" Margin="8,0,0,0" Click="OpenLog" />
+                    </StackPanel>
+                    <TextBlock Text="Mining log" Classes="h1" Margin="0" />
+                </DockPanel>
+                <Panel Name="LogArea"><StackPanel VerticalAlignment="Top">
+                    <Border Background="{DynamicResource Field}" BorderBrush="{DynamicResource Line}" BorderThickness="1" CornerRadius="8">
+                        <ScrollViewer Name="LogView" VerticalScrollBarVisibility="Auto" Margin="12,6">
+                            <ItemsControl Name="LogLines" FontFamily="{StaticResource Mono}" FontSize="12"><ItemsControl.ItemTemplate><DataTemplate x:DataType="m:LogRow">
+                                <StackPanel Orientation="Horizontal" Height="22"><TextBlock Text="{Binding Time}" Foreground="{DynamicResource Mute}" Padding="0,3,0,0" /><TextBlock Text="{Binding Text}" Classes="logtext" Classes.good="{Binding Good}" Padding="16,3,0,0" TextTrimming="CharacterEllipsis" /></StackPanel>
+                            </DataTemplate></ItemsControl.ItemTemplate></ItemsControl>
+                        </ScrollViewer>
+                    </Border>
+                    <TextBlock Name="LogNote" Classes="small" Margin="0,6,0,0" Text="Newest line on top. Keeps the last 500 lines, also saved to miner.log." />
+                </StackPanel></Panel>
+            </DockPanel>
+            <ScrollViewer Grid.Column="1" Name="SettingsPart" VerticalScrollBarVisibility="Auto" AllowAutoHide="False" IsVisible="False"><StackPanel Margin="34,26,34,26">
+                <TextBlock Text="Settings" Classes="h1" />
+                <Border Name="VpsCard" Classes="box" Padding="18,16" Margin="0,0,0,14"><StackPanel>
+                        <Border BorderBrush="{DynamicResource Line}" ><DockPanel><Button Name="VpsAddress" DockPanel.Dock="Right" Content="Change address" Width="132" Height="36" Padding="0" HorizontalContentAlignment="Center" Margin="16,0,0,0" Click="ChangeVpsAddress" /><TextBlock Name="VpsState" DockPanel.Dock="Right" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center" Margin="16,0,0,0" /><StackPanel><TextBlock Name="VpsName" Classes="h2" TextTrimming="CharacterEllipsis" /><TextBlock Name="VpsComputer" Classes="small" TextWrapping="Wrap" /></StackPanel></DockPanel></Border>
+                        <Border BorderBrush="{DynamicResource Line}" BorderThickness="0,1,0,0" Padding="0,12,0,0" Margin="0,12,0,0"><DockPanel><Button Name="VpsUpdate" DockPanel.Dock="Right" Content="Update" Width="92" Height="36" Padding="0" HorizontalContentAlignment="Center" Margin="16,0,0,0" Click="UpdateVps" /><StackPanel VerticalAlignment="Center"><TextBlock Text="Engine on the VPS" Classes="h2" /><TextBlock Name="VpsEngine" Classes="small" TextWrapping="Wrap" /></StackPanel></DockPanel></Border>
+                        <Border BorderBrush="{DynamicResource Line}" BorderThickness="0,1,0,0" Padding="0,12,0,0" Margin="0,12,0,0"><DockPanel><Button Name="VpsKey" DockPanel.Dock="Right" Content="Change" Width="92" Height="36" Padding="0" HorizontalContentAlignment="Center" Margin="8,0,0,0" Click="ChangeVpsKey" /><Button DockPanel.Dock="Right" Content="Open folder" Width="112" Height="36" Padding="0" HorizontalContentAlignment="Center" Margin="16,0,0,0" Click="OpenVpsKey" /><StackPanel VerticalAlignment="Center"><TextBlock Text="SSH key" Classes="h2" /><TextBlock Name="VpsKeyPlace" Classes="small" TextWrapping="Wrap" /></StackPanel></DockPanel></Border>
+                        <Border BorderBrush="{DynamicResource Line}" BorderThickness="0,1,0,0" Padding="0,12,0,0" Margin="0,12,0,0"><DockPanel><Button Name="VpsRemove" DockPanel.Dock="Right" Content="Remove" Width="92" Height="36" Padding="0" HorizontalContentAlignment="Center" Margin="16,0,0,0" Click="RemoveVps" /><StackPanel VerticalAlignment="Center"><TextBlock Text="Remove this VPS" Classes="h2" /><TextBlock Classes="small" TextWrapping="Wrap" Text="Deletes the engine, the wallet and the validator key there" /></StackPanel></DockPanel></Border>
+                </StackPanel></Border>
+                <Grid Name="HereRows">
+                    <Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="14" /><ColumnDefinition /></Grid.ColumnDefinitions>
+                    <Border Classes="box" Padding="18,16" VerticalAlignment="Top">
+                        <StackPanel>
+                            <TextBlock Text="This computer" Classes="h2" Margin="0,0,0,12" />
+                            <Border BorderBrush="{DynamicResource Line}" BorderThickness="0,0,0,1" Padding="0,0,0,12"><DockPanel><ToggleButton Name="Battery" Classes="switch" DockPanel.Dock="Right" VerticalAlignment="Center" /><StackPanel><TextBlock Text="Pause on battery" Classes="h2" /><TextBlock Classes="small" Text="For laptops" /></StackPanel></DockPanel></Border>
+                            <DockPanel Margin="0,12,0,0"><ToggleButton Name="Autostart" Classes="switch" DockPanel.Dock="Right" VerticalAlignment="Center" /><StackPanel><TextBlock Text="Start with the computer" Classes="h2" /><TextBlock Classes="small" TextWrapping="Wrap" Text="Mining and signing go on after a restart" /></StackPanel></DockPanel>
+                        </StackPanel>
+                    </Border>
+                    <Border Grid.Column="2" Name="TorRow" Classes="box" Padding="18,16" VerticalAlignment="Top">
+                        <StackPanel><TextBlock Text="Privacy" Classes="h2" Margin="0,0,0,12" /><DockPanel><ToggleButton Name="TorSwitch" Classes="switch" Click="FlipTor" DockPanel.Dock="Right" VerticalAlignment="Center" Margin="16,0,0,0" AutomationProperties.Name="Connect through Tor" /><StackPanel><TextBlock Text="Connect through Tor" Classes="h2" /><TextBlock Name="TorHint" Classes="small" TextWrapping="Wrap" Text="Hides your internet address from other members. Slower." /><TextBlock Name="TorExit" FontSize="12" Foreground="#E6A326" TextWrapping="Wrap" Margin="0,3,0,0" IsVisible="False" /></StackPanel></DockPanel>
+                        <DockPanel Name="CountryRow" Margin="0,12,0,0"><ComboBox Name="Country" DockPanel.Dock="Right" Width="164" Height="36" VerticalAlignment="Center" Margin="16,0,0,0" AutomationProperties.Name="Exit country" /><StackPanel VerticalAlignment="Center"><TextBlock Text="Exit country" FontWeight="SemiBold" /><TextBlock Classes="small" TextWrapping="Wrap" Text="Any is the safest. One country is easier to recognise." /></StackPanel></DockPanel>
+                        <DockPanel Name="NewExitRow" Margin="0,12,0,0"><ComboBox Name="NewExit" DockPanel.Dock="Right" Width="164" Height="36" VerticalAlignment="Center" Margin="16,0,0,0" AutomationProperties.Name="Change the exit" /><StackPanel VerticalAlignment="Center"><TextBlock Text="Change the exit" FontWeight="SemiBold" /><TextBlock Name="NewExitHint" Classes="small" TextWrapping="Wrap" Text="Connects again from a new Tor exit, so other members see another address." /></StackPanel></DockPanel></StackPanel>
+                    </Border>
+                </Grid>
+            </StackPanel></ScrollViewer>
+        </Grid>
+        <m:LockPage Name="LockPart" />
+        <Grid Name="Overlay" Background="#CC140E04" IsVisible="False">
+            <Border Width="430" VerticalAlignment="Center" HorizontalAlignment="Center" Background="{DynamicResource Win}" CornerRadius="10" Padding="26">
+                <StackPanel>
+                    <TextBlock Name="CloseTitle" Classes="h1" />
+                    <TextBlock Name="CloseText" Foreground="{DynamicResource Mute}" TextWrapping="Wrap" />
+                    <UniformGrid Rows="1" Margin="0,20,0,0"><Button Name="Keep" Content="Keep it open" Margin="0,0,5,0" HorizontalAlignment="Stretch" IsCancel="True" Click="KeepMining" /><Button Content="Stop and close" Classes="primary" Margin="5,0,0,0" HorizontalAlignment="Stretch" Click="StopAndClose" /></UniformGrid>
+                </StackPanel>
+            </Border>
+        </Grid>
+        <Grid Name="QrPart" Background="#CC140E04" IsVisible="False">
+            <Border Width="380" VerticalAlignment="Top" HorizontalAlignment="Right" Margin="28" Background="{DynamicResource Win}" CornerRadius="10" Padding="26">
+                <ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel>
+                    <TextBlock Name="QrTitle" Classes="h1" />
+                    <TextBlock Name="QrText" Foreground="{DynamicResource Mute}" TextWrapping="Wrap" />
+                    <m:QrView x:Name="Qr" Width="264" Height="264" Margin="0,18,0,14" />
+                    <TextBlock Name="QrState" FontWeight="SemiBold" TextAlignment="Center" TextWrapping="Wrap" />
+                    <TextBlock Name="QrAddress" FontFamily="{StaticResource Mono}" FontSize="12.5" TextAlignment="Center" TextWrapping="Wrap" IsVisible="False" />
+                    <Button Name="QrCopy" Content="Copy address" Classes="primary" HorizontalAlignment="Stretch" Margin="0,18,0,0" Click="CopyDonation" IsVisible="False" />
+                    <Button Name="QrCancel" Content="Cancel" Margin="0,20,0,0" HorizontalAlignment="Stretch" IsCancel="True" Click="CancelQr" />
+                </StackPanel></ScrollViewer>
+            </Border>
+        </Grid>
+        <Grid Name="PopPart" Background="#CC140E04" IsVisible="False">
+            <Border Width="380" VerticalAlignment="Top" HorizontalAlignment="Right" Margin="28" Background="{DynamicResource Win}" CornerRadius="10" Padding="26">
+                <ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel>
+                    <TextBlock Name="PopTitle" Classes="h1" />
+                    <TextBlock Name="PopText" Foreground="{DynamicResource Mute}" TextWrapping="Wrap" Margin="0,0,0,14" />
+                    <StackPanel Name="PopItems" />
+                    <TextBlock Name="PopProblem" Classes="small bad" TextWrapping="Wrap" Margin="0,12,0,0" />
+                    <Button Name="PopYes" Classes="primary" Margin="0,16,0,0" HorizontalAlignment="Stretch" IsDefault="True" Click="PopAnswered" />
+                    <Button Name="PopNo" Content="Cancel" Margin="0,8,0,0" HorizontalAlignment="Stretch" IsCancel="True" Click="PopAnswered" />
+                </StackPanel></ScrollViewer>
+            </Border>
+        </Grid>
+        <Grid Name="AskPart" Background="#CC140E04" IsVisible="False">
+            <Border Width="430" VerticalAlignment="Center" HorizontalAlignment="Center" Background="{DynamicResource Win}" CornerRadius="10" Padding="26">
+                <StackPanel>
+                    <TextBlock Name="AskTitle" Classes="h1" />
+                    <TextBlock Name="AskText" Foreground="{DynamicResource Mute}" TextWrapping="Wrap" />
+                    <UniformGrid Rows="1" Margin="0,20,0,0"><Button Name="AskNo" Content="Cancel" Margin="0,0,5,0" HorizontalAlignment="Stretch" Click="AskAnswered" /><Button Name="AskYes" Classes="primary" Margin="5,0,0,0" HorizontalAlignment="Stretch" Click="AskAnswered" /></UniformGrid>
+                </StackPanel>
+            </Border>
+        </Grid>
+    </Grid>
+</Window>

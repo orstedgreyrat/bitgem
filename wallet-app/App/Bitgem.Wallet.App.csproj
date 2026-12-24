@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <AssemblyName>BitgemWallet</AssemblyName>
+    <RootNamespace>Bitgem.Wallet.App</RootNamespace>
+    <Product>Bitgem Wallet</Product>
+    <Company>The Bitgem developers</Company>
+    <Version>0.1.0</Version>
+    <ApplicationIcon>bitgem.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Core\Bitgem.Wallet.Core.csproj" />
+    <Resource Include="bitgem.ico" />
+  </ItemGroup>
+</Project>

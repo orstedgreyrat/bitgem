@@ -91,6 +91,14 @@ bool ExtractDestination(const CScript& scriptPubKey, CTxDestination& addressRet)
         addressRet = PayToAnchor();
         return true;
     }
+    case TxoutType::WITNESS_V2_MLDSA: {
+        addressRet = WitnessUnknown{2, vSolutions[0]};
+        return true;
+    }
+    case TxoutType::WITNESS_V3_MLDSA_SCRIPT: {
+        addressRet = WitnessUnknown{3, vSolutions[0]};
+        return true;
+    }
     case TxoutType::WITNESS_UNKNOWN: {
         addressRet = WitnessUnknown{vSolutions[0][0], vSolutions[1]};
         return true;

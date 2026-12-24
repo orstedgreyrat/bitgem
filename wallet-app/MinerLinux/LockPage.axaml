@@ -1,0 +1,62 @@
+<!-- Copyright (c) 2026-present The Bitgem developers. Distributed under the MIT software license. -->
+<!-- The same page as Miner/LockPage.xaml: change both. -->
+<UserControl x:Class="Bitgem.Miner.LockPage" xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Grid Background="{DynamicResource Win}"><Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="400" /></Grid.ColumnDefinitions>
+        <Grid ClipToBounds="True" Background="#935D0E">
+            <Path Stretch="Fill" Fill="#6B4107" Data="M0,664 L420,250 L680,664 Z M0,0" /><Path Stretch="Fill" Fill="#C78520" Opacity="0.6" Data="M420,250 L680,0 V664 Z M0,0" /><Path Stretch="Fill" Fill="#E2A336" Opacity="0.35" Data="M0,0 H680 L420,250 Z M0,664" />
+            <StackPanel VerticalAlignment="Bottom" Margin="44"><Image Source="avares://BitgemMiner/miner-logo.png" Width="150" Height="150" HorizontalAlignment="Left" Margin="0,0,0,22" /><TextBlock Name="AppName" Text="Bitgem Miner" Foreground="White" FontFamily="{StaticResource Body}" FontSize="40" FontWeight="SemiBold" /></StackPanel>
+        </Grid>
+        <StackPanel Grid.Column="1" Name="Form" Margin="44" VerticalAlignment="Center">
+            <TextBlock Name="Title" Classes="h1" />
+            <TextBlock Name="Explain" TextWrapping="Wrap" Margin="0,-8,0,20" />
+            <StackPanel Name="OldPart">
+                <TextBlock Text="App password" Classes="label" />
+                <TextBox Name="Password" PasswordChar="&#x2022;" RevealPassword="False" Margin="0,0,0,18" />
+            </StackPanel>
+            <StackPanel Name="NewPart">
+                <TextBlock Name="NewLabel" Classes="label" />
+                <TextBox Name="First" PasswordChar="&#x2022;" RevealPassword="False" Margin="0" />
+                <TextBlock Text="At least 8 characters. Longer is safer." Classes="small" Margin="0,6,0,16" />
+                <TextBlock Text="Password again" Classes="label" />
+                <TextBox Name="Second" PasswordChar="&#x2022;" RevealPassword="False" Margin="0,0,0,18" />
+            </StackPanel>
+            <TextBlock Name="Error" Classes="small bad" TextWrapping="Wrap" Margin="0,0,0,12" Text="" />
+            <Button Name="Ok" Classes="primary" Height="42" IsDefault="True" HorizontalAlignment="Stretch" Click="Continue" />
+            <StackPanel Name="Links" Margin="0,14,0,0">
+                <Button Content="Change password" Classes="link" Click="Change" />
+            </StackPanel>
+            <Button Name="BackLink" Content="Back" Classes="link" Margin="0,14,0,0" Click="Back" />
+            <TextBlock Name="GoesOn" Classes="small" TextWrapping="Wrap" Margin="0,22,0,0" />
+        </StackPanel>
+        <!-- The first page of Bitgem Miner VPS. -->
+        <ScrollViewer Grid.Column="1" Name="ServerForm" IsVisible="False"><StackPanel Margin="35,32,35,24">
+            <TextBlock Text="Connect your VPS" Classes="h1" Margin="0,0,0,12" />
+            <TextBlock Text="Bitgem Miner installs the engine there. The password is used once and never saved." Foreground="{DynamicResource Mute}" TextWrapping="Wrap" Margin="0,0,0,14" />
+            <StackPanel Name="ServerFields">
+                <TextBlock Text="Server address" Classes="label" />
+                <TextBox Name="Server" Margin="0,0,0,12" />
+                <TextBlock Text="User" Classes="label" />
+                <TextBox Name="User" Text="root" TextChanged="UserChanged" Margin="0,0,0,12" />
+                <StackPanel Name="PasswordPart">
+                    <TextBlock Text="Password" Classes="label" />
+                    <TextBox Name="ServerPassword" PasswordChar="&#x2022;" RevealPassword="False" Margin="0,0,0,12" />
+                    <TextBlock Text="No password? Use an SSH key" Classes="label" />
+                    <Grid><Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="8" /><ColumnDefinition /></Grid.ColumnDefinitions><Button Name="CreateKeyButton" Grid.Column="0" Content="Create SSH key" Padding="0" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Click="CreateKey" /><Button Grid.Column="2" Content="Choose a file" Padding="0" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Click="ChooseKey" /></Grid>
+                    <DockPanel Name="FilePart" IsVisible="False" Margin="0,8,0,0"><Button DockPanel.Dock="Right" Content="Clear" Width="92" Padding="0" HorizontalContentAlignment="Center" Margin="8,0,0,0" Click="ClearKey" /><TextBox Name="KeyFile" Margin="0" /></DockPanel>
+                </StackPanel>
+                <StackPanel Name="KeyPart" IsVisible="False">
+                    <TextBlock Text="Your SSH key" Classes="label" />
+                    <TextBox Name="OwnKeyText" IsReadOnly="True" TextWrapping="Wrap" Height="NaN" Padding="12,9" FontSize="12" Margin="0,0,0,8" />
+                    <Grid Margin="0,0,0,10"><Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="8" /><ColumnDefinition /><ColumnDefinition Width="8" /><ColumnDefinition Width="1.35*" /></Grid.ColumnDefinitions><Button Name="CopyKeyButton" Grid.Column="0" Content="Copy" Padding="0" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Click="CopyKey" /><Button Name="NewKeyButton" Grid.Column="2" Content="New key" Padding="0" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Click="NewKey" /><Button Grid.Column="4" Content="Use a password" Padding="0" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Click="LeaveKey" /></Grid>
+                    <TextBlock Classes="small" TextWrapping="Wrap" Text="Paste it where your provider asks for an SSH key, then create the server and type its address above. After New key, paste the new one there." />
+                    <TextBlock Name="KeyPlace" Classes="small" TextWrapping="Wrap" Margin="0,8,0,0" />
+                    <Button Content="Open folder" Classes="link" Margin="0,4,0,0" Click="OpenKeyFolder" />
+                </StackPanel>
+            </StackPanel>
+            <TextBlock Name="ServerError" Classes="small bad" TextWrapping="Wrap" Margin="0,12,0,0" Text="" />
+            <Button Name="ConnectButton" Content="Connect and install" Classes="primary" HorizontalAlignment="Stretch" Margin="0,16,0,0" IsDefault="True" Click="Connect" />
+            <Button Name="CancelButton" Content="Cancel" HorizontalAlignment="Stretch" Margin="0,8,0,0" Click="CancelConnect" />
+        </StackPanel></ScrollViewer>
+        <Button Grid.Column="1" Name="DeleteButton" Height="38" Padding="16,0" Margin="24" HorizontalAlignment="Right" VerticalAlignment="Bottom" Click="DeleteData" />
+    </Grid>
+</UserControl>

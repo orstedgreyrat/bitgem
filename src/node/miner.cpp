@@ -5,6 +5,10 @@
 
 #include <node/miner.h>
 
+#include <bitgem/consensus/balances.h>
+#include <bitgem/consensus/blocksize.h>
+#include <bitgem/evm/calls.h>
+#include <bitgem/evm/store.h>
 #include <chain.h>
 #include <chainparams.h>
 #include <common/args.h>
@@ -50,6 +54,7 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <ranges>
 #include <utility>
 
 namespace node {
@@ -123,6 +128,8 @@ void BlockAssembler::resetBlock()
 {
     // Reserve space for fixed-size block header, txs count, and coinbase tx.
     nBlockWeight = *Assert(m_options.block_reserved_weight);
+    // The same room in bytes for the header and the coinbase.
+    nBlockSize = *Assert(m_options.block_reserved_weight);
     nBlockSigOpsCost = m_options.coinbase_output_max_additional_sigops;
 
     // These counters do not include coinbase tx
@@ -147,6 +154,14 @@ std::unique_ptr<CBlockTemplate> BlockAssembler::CreateNewBlock()
     CBlockIndex* pindexPrev = m_chainstate.m_chain.Tip();
     assert(pindexPrev != nullptr);
     nHeight = pindexPrev->nHeight + 1;
+    m_size_limit = gemsize::Limit(pindexPrev, chainparams.GetConsensus());
+    // Once a day the settlement also pays the validators: keep its place free.
+    const auto payouts{StakePayoutsAfter(pindexPrev, m_chainstate.m_blockman, chainparams.GetConsensus())};
+    if (!payouts) throw std::runtime_error("the finality ledger cannot be read");
+    if (!payouts->empty()) {
+        nBlockSize += 60 + 43 * payouts->size();
+        nBlockWeight += 4 * (60 + 43 * payouts->size());
+    }
 
     pblock->nVersion = m_chainstate.m_chainman.m_versionbitscache.ComputeBlockVersion(pindexPrev, chainparams.GetConsensus());
     // -regtest only: allow overriding block.nVersion with
@@ -164,6 +179,8 @@ std::unique_ptr<CBlockTemplate> BlockAssembler::CreateNewBlock()
         addChunks();
         m_mempool->StopBlockBuilding();
     }
+
+    RunContracts(pindexPrev, *payouts);
 
     const auto time_1{SteadyClock::now()};
 
@@ -186,7 +203,7 @@ std::unique_ptr<CBlockTemplate> BlockAssembler::CreateNewBlock()
     coinbaseTx.vout.resize(1);
     coinbaseTx.vout[0].scriptPubKey = m_options.coinbase_output_script;
     // Block subsidy + fees
-    const CAmount block_reward{nFees + GetBlockSubsidy(nHeight, chainparams.GetConsensus())};
+    const CAmount block_reward{nFees + GetMinerSubsidy(nHeight, chainparams.GetConsensus())};
     coinbaseTx.vout[0].nValue = block_reward;
     coinbase_tx.block_reward_remaining = block_reward;
 
@@ -211,6 +228,14 @@ std::unique_ptr<CBlockTemplate> BlockAssembler::CreateNewBlock()
     coinbaseTx.nLockTime = static_cast<uint32_t>(nHeight - 1);
     coinbase_tx.lock_time = coinbaseTx.nLockTime;
 
+    // The monthly balance list: this block commits to the state before it (bitgem/consensus/balances.h).
+    if (gembal::HasCommitment(nHeight, chainparams.GetConsensus())) {
+        const std::optional<uint256> balances{GetBalanceCommitment(m_chainstate, pindexPrev)};
+        if (!balances) throw std::runtime_error("the balance list of the previous block is not available");
+        coinbaseTx.vout.emplace_back(0, gembal::CommitmentScript(*balances));
+        coinbase_tx.required_outputs.push_back(coinbaseTx.vout.back());
+    }
+
     pblock->vtx[0] = MakeTransactionRef(std::move(coinbaseTx));
     m_chainstate.m_chainman.GenerateCoinbaseCommitment(*pblock, pindexPrev);
 
@@ -234,6 +259,7 @@ std::unique_ptr<CBlockTemplate> BlockAssembler::CreateNewBlock()
     UpdateTime(pblock, chainparams.GetConsensus(), pindexPrev);
     pblock->nBits          = GetNextWorkRequired(pindexPrev, pblock, chainparams.GetConsensus());
     pblock->nNonce         = 0;
+    pblock->hashRandomX.SetNull();
 
     if (m_options.test_block_validity) {
         if (BlockValidationState state{TestBlockValidity(m_chainstate, *pblock, /*check_pow=*/false, /*check_merkle_root=*/false)}; !state.IsValid()) {
@@ -250,11 +276,107 @@ std::unique_ptr<CBlockTemplate> BlockAssembler::CreateNewBlock()
     return std::move(pblocktemplate);
 }
 
-bool BlockAssembler::TestChunkBlockLimits(int64_t chunk_weight, int64_t chunk_sigops_cost) const
+void BlockAssembler::RunContracts(const CBlockIndex* prev, const std::vector<std::pair<uint256, CAmount>>& payouts)
+{
+    AssertLockHeld(::cs_main);
+    CBlock& block{pblocktemplate->block};
+    gemevm::Accounts& accounts{gemevm::NodeAccounts()};
+    if (accounts.best != prev->GetBlockHash()) throw std::runtime_error("the account state does not belong to the chain tip");
+    // Most blocks have no calls: then nothing changes but the root, which is that of the tip.
+    // (vtx[0] is still the empty place of the coinbase.)
+    const bool calls{std::ranges::any_of(block.vtx | std::views::drop(1), [](const CTransactionRef& tx) {
+        return std::ranges::any_of(tx->vout, [](const CTxOut& o) { return gemevm::IsCallOutput(o.scriptPubKey); }) ||
+               std::ranges::any_of(tx->vin, [](const CTxIn& in) { return in.scriptWitness.size() == 3; });
+    })};
+    if (!calls && payouts.empty()) {
+        block.hashStateRoot = accounts.state.Root();
+        return;
+    }
+    const gemevm::Block contract_block{gemevm::ContractBlock(prev, chainparams.GetConsensus())};
+
+    // Run the calls in the order of the block. A transaction whose call is not valid now is left
+    // out, with everything in the block that spends from it.
+    accounts.state.BeginBlock();
+    struct Restore {
+        gemevm::State& s;
+        ~Restore() { s.Undo(s.EndBlock()); }
+    } restore{accounts.state};
+    std::vector<CTransactionRef> txs{block.vtx[0]};
+    std::vector<CAmount> fees;
+    std::vector<int64_t> sigops;
+    std::set<Txid> dropped;
+    std::map<COutPoint, CScript> made;
+    std::vector<gemevm::Withdrawal> withdrawals;
+    CAmount refunds{0};
+    int64_t gas{0};
+    const auto settlement_size{[&](size_t outputs) { return outputs ? int64_t(60 + 43 * outputs) : int64_t{0}; }};
+    for (size_t i = 1; i < block.vtx.size(); ++i) {
+        const CTransaction& tx{*block.vtx[i]};
+        const CAmount fee{pblocktemplate->vTxFees[i - 1]};
+        bool drop{std::ranges::any_of(tx.vin, [&](const CTxIn& in) { return dropped.contains(in.prevout.hash); })};
+        if (!drop) {
+            std::string error;
+            const auto call{gemevm::ParseCall(tx, [&](size_t j) -> const CScript& {
+                const auto it{made.find(tx.vin[j].prevout)};
+                return it != made.end() ? it->second : m_chainstate.CoinsTip().AccessCoin(tx.vin[j].prevout).out.scriptPubKey;
+            }, error)};
+            if (!error.empty()) {
+                drop = true;
+            } else if (call) {
+                if (gas + call->gas_limit > gemevm::BLOCK_GAS_LIMIT || fee < call->gas_limit * call->gas_price) {
+                    drop = true;
+                } else {
+                    const gemevm::Receipt r{gemevm::Execute(accounts.state, contract_block, *call)};
+                    if (!r.valid) {
+                        drop = true;
+                    } else if (nBlockSize + settlement_size(withdrawals.size() + r.withdrawals.size()) - settlement_size(withdrawals.size()) >= m_size_limit) {
+                        accounts.state.Revert(0); // its payouts would not fit in the block
+                        drop = true;
+                    } else {
+                        nBlockSize += settlement_size(withdrawals.size() + r.withdrawals.size()) - settlement_size(withdrawals.size());
+                        gas += call->gas_limit;
+                        refunds += r.gas_refund;
+                        withdrawals.insert(withdrawals.end(), r.withdrawals.begin(), r.withdrawals.end());
+                    }
+                }
+            }
+        }
+        if (drop) {
+            dropped.insert(tx.GetHash());
+            nFees -= fee;
+            nBlockSigOpsCost -= pblocktemplate->vTxSigOpsCost[i - 1];
+            nBlockWeight -= GetTransactionWeight(tx);
+            nBlockSize -= ::GetSerializeSize(TX_WITH_WITNESS(tx));
+            --nBlockTx;
+            continue;
+        }
+        for (uint32_t o = 0; o < tx.vout.size(); ++o) made.emplace(COutPoint{tx.GetHash(), o}, tx.vout[o].scriptPubKey);
+        txs.push_back(block.vtx[i]);
+        fees.push_back(fee);
+        sigops.push_back(pblocktemplate->vTxSigOpsCost[i - 1]);
+    }
+    gemevm::AddPayouts(withdrawals, payouts);
+    if (!withdrawals.empty()) {
+        txs.insert(txs.begin() + 1, gemevm::BuildSettlement(prev->nHeight + 1, withdrawals));
+        fees.insert(fees.begin(), 0);
+        sigops.insert(sigops.begin(), 0);
+        ++nBlockTx;
+    }
+    nFees -= refunds;
+    block.vtx = std::move(txs);
+    pblocktemplate->vTxFees = std::move(fees);
+    pblocktemplate->vTxSigOpsCost = std::move(sigops);
+    block.hashStateRoot = accounts.state.Root();
+}
+
+bool BlockAssembler::TestChunkBlockLimits(int64_t chunk_weight, int64_t chunk_sigops_cost, int64_t chunk_size) const
 {
     // block_max_weight has been flattened before block assembly limit checks.
     Assert(m_options.block_max_weight);
     if (nBlockWeight + chunk_weight >= m_options.block_max_weight) {
+        return false;
+    }
+    if (nBlockSize + chunk_size >= m_size_limit) {
         return false;
     }
     if (nBlockSigOpsCost + chunk_sigops_cost >= MAX_BLOCK_SIGOPS_COST) {
@@ -281,6 +403,7 @@ void BlockAssembler::AddToBlock(const CTxMemPoolEntry& entry)
     pblocktemplate->vTxFees.push_back(entry.GetFee());
     pblocktemplate->vTxSigOpsCost.push_back(entry.GetSigOpCost());
     nBlockWeight += entry.GetTxWeight();
+    nBlockSize += ::GetSerializeSize(TX_WITH_WITNESS(entry.GetTx()));
     ++nBlockTx;
     nBlockSigOpsCost += entry.GetSigOpCost();
     nFees += entry.GetFee();
@@ -318,13 +441,15 @@ void BlockAssembler::addChunks()
 
         int64_t chunk_sig_ops = 0;
         int64_t chunk_weight = 0;
+        int64_t chunk_size = 0;
         for (const auto& tx : selected_transactions) {
             chunk_sig_ops += tx.get().GetSigOpCost();
             chunk_weight += tx.get().GetTxWeight();
+            chunk_size += ::GetSerializeSize(TX_WITH_WITNESS(tx.get().GetTx()));
         }
 
         // Check to see if this chunk will fit.
-        if (!TestChunkBlockLimits(chunk_weight, chunk_sig_ops) || !TestChunkTransactions(selected_transactions)) {
+        if (!TestChunkBlockLimits(chunk_weight, chunk_sig_ops, chunk_size) || !TestChunkTransactions(selected_transactions)) {
             // This chunk won't fit, so we skip it and will try the next best one.
             m_mempool->SkipBuilderChunk();
             ++nConsecutiveFailed;

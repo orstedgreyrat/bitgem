@@ -26,6 +26,9 @@ if (ENABLE_IPC AND NOT WITH_EXTERNAL_LIBMULTIPROCESS)
   include(../cmake/libmultiprocess.cmake)
   add_libmultiprocess(ipc/libmultiprocess)
 endif()
+include(../cmake/randomx.cmake)
+include(../cmake/mldsa.cmake)
+include(../cmake/evmone.cmake)
 include(../cmake/secp256k1.cmake)
 add_secp256k1(secp256k1)
 
@@ -82,12 +85,43 @@ add_library(bitcoin_consensus STATIC EXCLUDE_FROM_ALL
   script/script.cpp
   script/script_error.cpp
   uint256.cpp
+  bitgem/crypto/mldsa.cpp
 )
 target_link_libraries(bitcoin_consensus
   PRIVATE
     core_interface
     bitcoin_crypto
     secp256k1
+    mldsa_native
+)
+
+# Final blocks sealed by validators (docs/FINALITY.md).
+add_library(bitgem_finality STATIC EXCLUDE_FROM_ALL
+  bitgem/consensus/balances.cpp
+  bitgem/consensus/blocksize.cpp
+  bitgem/finality/chain.cpp
+  bitgem/finality/finality.cpp
+)
+target_link_libraries(bitgem_finality
+  PRIVATE
+    core_interface
+    bitcoin_crypto
+    bitcoin_consensus
+)
+
+# Smart contracts of Bitgem (docs/CONTRACTS.md): account state and calls.
+add_library(bitgem_evm STATIC EXCLUDE_FROM_ALL
+  bitgem/evm/calls.cpp
+  bitgem/evm/state.cpp
+  bitgem/evm/executor.cpp
+)
+target_link_libraries(bitgem_evm
+  PRIVATE
+    core_interface
+    bitcoin_crypto
+    bitcoin_consensus
+  PUBLIC
+    evmone
 )
 
 if(WITH_ZMQ)
@@ -136,6 +170,7 @@ add_library(bitcoin_common STATIC EXCLUDE_FROM_ALL
   policy/feerate.cpp
   policy/policy.cpp
   pow.cpp
+  bitgem/mining/pow_randomx.cpp
   protocol.cpp
   psbt.cpp
   rpc/rawtransaction_util.cpp
@@ -156,6 +191,7 @@ target_link_libraries(bitcoin_common
     bitcoin_util
     univalue
     secp256k1
+    randomx
     $<TARGET_NAME_IF_EXISTS:USDT::headers>
     $<$<PLATFORM_ID:Windows>:ws2_32>
 )
@@ -179,6 +215,7 @@ if(ENABLE_WALLET)
       bitcoin_common
       bitcoin_util
     )
+    set_target_properties(bitcoin-wallet PROPERTIES OUTPUT_NAME bitgem-wallet)
     install_binary_component(bitcoin-wallet HAS_MANPAGE)
   endif()
 endif()
@@ -269,6 +306,9 @@ add_library(bitcoin_node STATIC EXCLUDE_FROM_ALL
   rpc/node.cpp
   rpc/output_script.cpp
   rpc/rawtransaction.cpp
+  bitgem/rpc/contracts.cpp
+  bitgem/rpc/mldsa.cpp
+  bitgem/rpc/stake.cpp
   rpc/server.cpp
   rpc/server_util.cpp
   rpc/signmessage.cpp
@@ -280,6 +320,7 @@ add_library(bitcoin_node STATIC EXCLUDE_FROM_ALL
   txgraph.cpp
   txmempool.cpp
   txrequest.cpp
+  bitgem/evm/store.cpp
   validation.cpp
   validationinterface.cpp
   versionbits.cpp
@@ -289,6 +330,8 @@ add_library(bitcoin_node STATIC EXCLUDE_FROM_ALL
 target_link_libraries(bitcoin_node
   PRIVATE
     core_interface
+    bitgem_finality
+    bitgem_evm
     bitcoin_common
     bitcoin_util
     $<TARGET_NAME_IF_EXISTS:bitcoin_zmq>
@@ -314,6 +357,7 @@ if(BUILD_BITCOIN_BIN)
   )
   add_windows_application_manifest(bitcoin)
   target_link_libraries(bitcoin core_interface bitcoin_common bitcoin_util)
+  set_target_properties(bitcoin PROPERTIES OUTPUT_NAME bitgem)
   install_binary_component(bitcoin HAS_MANPAGE)
 endif()
 
@@ -330,6 +374,7 @@ if(BUILD_DAEMON)
     bitcoin_node
     $<TARGET_NAME_IF_EXISTS:bitcoin_wallet>
   )
+  set_target_properties(bitcoind PROPERTIES OUTPUT_NAME bitgemd)
   install_binary_component(bitcoind HAS_MANPAGE)
 endif()
 if(ENABLE_IPC AND BUILD_DAEMON)
@@ -343,6 +388,7 @@ if(ENABLE_IPC AND BUILD_DAEMON)
     bitcoin_ipc
     $<TARGET_NAME_IF_EXISTS:bitcoin_wallet>
   )
+  set_target_properties(bitcoin-node PROPERTIES OUTPUT_NAME bitgem-node)
   install_binary_component(bitcoin-node INTERNAL)
 endif()
 
@@ -373,6 +419,7 @@ if(BUILD_CLI)
     bitcoin_ipc
     bitcoin_util
   )
+  set_target_properties(bitcoin-cli PROPERTIES OUTPUT_NAME bitgem-cli)
   install_binary_component(bitcoin-cli HAS_MANPAGE)
 endif()
 
@@ -389,6 +436,7 @@ if(BUILD_TX)
     bitcoin_util
     univalue
   )
+  set_target_properties(bitcoin-tx PROPERTIES OUTPUT_NAME bitgem-tx)
   install_binary_component(bitcoin-tx HAS_MANPAGE)
 endif()
 
@@ -405,6 +453,7 @@ if(BUILD_UTIL)
     bitcoin_util
     univalue
   )
+  set_target_properties(bitcoin-util PROPERTIES OUTPUT_NAME bitgem-util)
   install_binary_component(bitcoin-util HAS_MANPAGE)
 endif()
 
@@ -446,3 +495,13 @@ endif()
 if(BUILD_FUZZ_BINARY)
   add_subdirectory(test/fuzz)
 endif()
+
+# Bitgem: keys and signatures for the wallet app (wallet-app/).
+add_library(bitgem_keys SHARED bitgem/crypto/keys_dll.cpp bitgem/crypto/ed25519.cpp bitgem/crypto/mldsa.cpp)
+target_link_libraries(bitgem_keys PRIVATE core_interface mldsa_native bitcoin_crypto secp256k1 $<$<PLATFORM_ID:Windows>:bcrypt>)
+set_target_properties(bitgem_keys PROPERTIES OUTPUT_NAME bitgem-keys PREFIX "")
+
+# Bitgem: the engine of the mining app (wallet-app/Miner).
+add_executable(bitgem_miner bitgem/mining/miner_main.cpp)
+target_link_libraries(bitgem_miner PRIVATE core_interface bitcoin_consensus bitcoin_common bitcoin_util randomx)
+set_target_properties(bitgem_miner PROPERTIES OUTPUT_NAME bitgem-miner)

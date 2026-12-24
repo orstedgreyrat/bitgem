@@ -9,6 +9,7 @@
 #include <coins.h>
 #include <consensus/params.h>
 #include <kernel/caches.h>
+#include <kernel/types.h>
 #include <node/blockstorage.h>
 #include <sync.h>
 #include <tinyformat.h>
@@ -123,6 +124,10 @@ static ChainstateLoadResult CompleteChainstateInitialization(
                 return {ChainstateLoadStatus::FAILURE, _("Error initializing block database")};
             }
             assert(chainstate->m_chain.Tip() != nullptr);
+        }
+        // Also with no coins on disk yet: a crash may have left the account state ahead.
+        if (!chainstate->GetRole().historical && !AlignAccounts(*chainstate)) {
+            return {ChainstateLoadStatus::FAILURE, _("The account state does not match the chain. Please restart with -reindex.")};
         }
     }
 

@@ -9,10 +9,12 @@
 #include <script/verify_flags.h>
 #include <uint256.h>
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstdint>
 #include <limits>
+#include <consensus/consensus.h>
 #include <map>
 #include <vector>
 
@@ -59,13 +61,13 @@ struct BIP9Deployment {
      */
     int min_activation_height{0};
     /** Period of blocks to check signalling in (usually retarget period, ie params.DifficultyAdjustmentInterval()) */
-    uint32_t period{2016};
+    uint32_t period{4032};
     /**
-     * Minimum blocks including miner confirmation of the total of 2016 blocks in a retargeting period,
+     * Minimum blocks including miner confirmation of the total of 4032 blocks in a retargeting period,
      * which is also used for BIP9 deployments.
-     * Examples: 1916 for 95%, 1512 for testchains.
+     * Examples: 3831 for 95%, 3024 for testchains.
      */
-    uint32_t threshold{1916};
+    uint32_t threshold{3831};
 
     /** Constant for nTimeout very far in the future. */
     static constexpr int64_t NO_TIMEOUT = std::numeric_limits<int64_t>::max();
@@ -87,7 +89,6 @@ struct BIP9Deployment {
  */
 struct Params {
     uint256 hashGenesisBlock;
-    int nSubsidyHalvingInterval;
     /**
      * Hashes of blocks that
      * - are known to be consensus valid, and
@@ -121,7 +122,49 @@ struct Params {
       */
     bool enforce_BIP94;
     bool fPowNoRetargeting;
+    /** Always true, except in unit tests on regtest, where hashRandomX is then zero. */
+    bool fPowRandomX{true};
+    /** Outputs must be quantum safe (see bitgem/consensus/outputs.h). Always true, except in inherited unit tests on regtest. */
+    bool fQuantumSafeOutputs{true};
+    /** First height with final blocks by validators (docs/FINALITY.md); the miner then gets 90% of the subsidy. */
+    int nFinalityHeight{std::numeric_limits<int>::max()};
+    /** Tickets needed before checkpoints can be final (1,000; fewer only in regtest tests). */
+    int64_t nFinalityStartTickets{1000};
+    /** First height with bonds that can be redeemed at any time (docs/FINALITY.md section 12). */
+    int nOpenBondHeight{0};
+    /** The growing block size limit (bitgem/consensus/blocksize.h): blocks per period, first and highest limit in bytes. */
+    int nBlockSizePeriod{25920};
+    uint64_t nBlockSizeStart{2'000'000};
+    uint64_t nBlockSizeMax{8'000'000};
+    /** The monthly balance list (bitgem/consensus/balances.h): blocks between lists, and blocks kept behind the tip (one year). */
+    int nBalanceListInterval{8640};
+    int nKeepBlocks{105120};
+    /** Chain id of the contracts (Ethereum's CHAINID, EIP-155): 4444 on the main network. */
+    uint64_t nChainId{4444};
     int64_t nPowTargetSpacing;
+    /**
+     * Faster rules to try staking, on the test network only: from this height on blocks come every
+     * nFastSpacing seconds and mined coins can be spent after nFastMaturity blocks, and the first
+     * nFastBonusBlocks blocks issue nFastBonus. From nFastEndHeight the normal times are back; the
+     * rules stay here because the blocks in between need them. Never on the main network.
+     */
+    int nFastHeight{std::numeric_limits<int>::max()};
+    int nFastEndHeight{std::numeric_limits<int>::max()};
+    int64_t nFastSpacing{60};
+    int nFastMaturity{10};
+    int nFastBonusBlocks{10};
+    int64_t nFastBonus{10'000 * int64_t{100'000'000}};
+    /** Seconds between blocks that the difficulty of the block at this height aims for. */
+    int64_t SpacingAt(int height) const { return height >= nFastHeight && height < nFastEndHeight ? nFastSpacing : nPowTargetSpacing; }
+    /** Blocks after which a transaction in the block at this height can spend mined coins. */
+    int MaturityAt(int height) const
+    {
+        if (height < nFastHeight) return COINBASE_MATURITY;
+        if (height < nFastEndHeight) return nFastMaturity;
+        // Back to normal by one block per block, so a coin that can be spent stays so and a waiting
+        // transaction never becomes invalid.
+        return std::min(COINBASE_MATURITY, nFastMaturity + (height - nFastEndHeight));
+    }
     int64_t nPowTargetTimespan;
     std::chrono::seconds PowTargetSpacing() const
     {

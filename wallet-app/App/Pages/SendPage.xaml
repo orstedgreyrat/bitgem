@@ -1,0 +1,33 @@
+<UserControl x:Class="Bitgem.Wallet.App.Pages.SendPage" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:l="clr-namespace:Bitgem.Wallet.App">
+    <ScrollViewer VerticalScrollBarVisibility="Auto" Focusable="False"><StackPanel Margin="34,26,34,30">
+        <TextBlock x:Name="Heading" Style="{StaticResource H1}" />
+        <Grid><Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="30" /><ColumnDefinition Width="290" /></Grid.ColumnDefinitions>
+            <StackPanel>
+                <TextBlock Text="Coin and network" Style="{StaticResource Label}" />
+                <Button x:Name="Pick" Style="{StaticResource CoinField}" Margin="0,0,0,16" />
+                <TextBlock Text="To" Style="{StaticResource Label}" />
+                <TextBox x:Name="To" FontFamily="{StaticResource Mono}" Height="62" TextWrapping="Wrap" MaxLength="120" Tag="Paste an address" TextChanged="Changed" AutomationProperties.Name="To address" />
+                <TextBlock x:Name="ToHint" Style="{StaticResource Hint}" MinHeight="17" />
+                <TextBlock Text="Amount" Style="{StaticResource Label}" Margin="0,14,0,6" />
+                <Grid><TextBox x:Name="Value" Height="58" FontSize="26" Padding="0" MaxLength="42" TextChanged="ValueChanged" /><StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,0,12,2"><TextBlock x:Name="Unit" VerticalAlignment="Center" Margin="0,0,8,0" /><Button Content="Max" Height="32" Padding="12,0" Click="Max" /></StackPanel></Grid>
+                <TextBlock x:Name="ValueHint" Style="{StaticResource Hint}" MinHeight="17" />
+                <StackPanel x:Name="FeeArea" Visibility="Collapsed"><TextBlock Text="Network fee" Style="{StaticResource Label}" Margin="0,14,0,6" /><ContentControl x:Name="FeeHost" Focusable="False" /></StackPanel>
+                <TextBlock Text="Note for yourself" Style="{StaticResource Label}" Margin="0,14,0,6" />
+                <TextBox x:Name="Note" MaxLength="80" Tag="Only saved on this computer" AutomationProperties.Name="Note" />
+            </StackPanel>
+            <Border Grid.Column="2" Style="{StaticResource Box}" VerticalAlignment="Top"><StackPanel>
+                <TextBlock Text="Summary" Style="{StaticResource H2}" Margin="0,0,0,8" />
+                <DockPanel Margin="0,8"><TextBlock Text="From" Foreground="{DynamicResource Mute}" /><TextBlock x:Name="From" TextAlignment="Right" TextTrimming="CharacterEllipsis" /></DockPanel>
+                <DockPanel Margin="0,8"><TextBlock Text="Network" Foreground="{DynamicResource Mute}" /><TextBlock x:Name="NetName" TextAlignment="Right" /></DockPanel>
+                <DockPanel Margin="0,8"><TextBlock Text="Amount" Foreground="{DynamicResource Mute}" /><TextBlock x:Name="SumValue" TextAlignment="Right" Typography.NumeralAlignment="Tabular" /></DockPanel>
+                <DockPanel Margin="0,8"><TextBlock x:Name="FeeName" Foreground="{DynamicResource Mute}" /><TextBlock x:Name="SumFee" TextAlignment="Right" Typography.NumeralAlignment="Tabular" /></DockPanel>
+                <DockPanel x:Name="ArrivesRow" Margin="0,8" Visibility="Collapsed"><TextBlock Text="Arrives" Foreground="{DynamicResource Mute}" /><TextBlock x:Name="Arrives" TextAlignment="Right" /></DockPanel>
+                <TextBlock x:Name="FeeNote" Style="{StaticResource Hint}" Margin="0,2,0,8" />
+                <Border x:Name="TotalRow" BorderBrush="{DynamicResource Line}" BorderThickness="0,1,0,0" Margin="0,6,0,0" Padding="0,14,0,8"><DockPanel TextElement.FontWeight="SemiBold"><TextBlock Text="Total" /><TextBlock x:Name="SumTotal" TextAlignment="Right" Typography.NumeralAlignment="Tabular" /></DockPanel></Border>
+                <TextBlock x:Name="Error" Style="{StaticResource Error}" Text="" Margin="0,8,0,0" />
+                <Border x:Name="CombineBox" Background="{DynamicResource WarnBg}" CornerRadius="8" Padding="14,10" Margin="0,8,0,0" Visibility="Collapsed"><TextBlock x:Name="CombineText" Foreground="{DynamicResource Warn}" TextWrapping="Wrap" /></Border>
+                <Button x:Name="Ok" Content="Review payment" Style="{StaticResource Primary}" Margin="0,12,0,0" IsEnabled="False" IsDefault="True" Click="Review" />
+            </StackPanel></Border>
+        </Grid>
+    </StackPanel></ScrollViewer>
+</UserControl>

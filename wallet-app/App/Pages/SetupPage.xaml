@@ -1,0 +1,19 @@
+<UserControl x:Class="Bitgem.Wallet.App.Pages.SetupPage" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:l="clr-namespace:Bitgem.Wallet.App">
+    <Grid><Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="400" /></Grid.ColumnDefinitions>
+        <Grid ClipToBounds="True"><Grid.Background><SolidColorBrush Color="#0B6B4A" /></Grid.Background>
+            <Path Stretch="Fill" Fill="#085041" Data="M0,664 L420,250 L680,664 Z M0,0" /><Path Stretch="Fill" Fill="#149066" Opacity="0.6" Data="M420,250 L680,0 V664 Z M0,0" /><Path Stretch="Fill" Fill="#1BA777" Opacity="0.35" Data="M0,0 H680 L420,250 Z M0,664" />
+            <StackPanel VerticalAlignment="Bottom" Margin="44"><l:Logo Plain="True" Width="130" Height="150" HorizontalAlignment="Left" Margin="0,0,0,22" /><TextBlock Text="Bitgem Wallet" Foreground="White" FontFamily="{StaticResource Display}" FontSize="40" FontWeight="SemiBold" /></StackPanel>
+        </Grid>
+        <StackPanel Grid.Column="1" Margin="44" VerticalAlignment="Center">
+            <TextBlock Text="Choose an app password" Style="{StaticResource H1}" />
+            <TextBlock TextWrapping="Wrap" Margin="0,-8,0,20" Text="It locks every wallet on this computer. You type it each time the app opens. Nobody can reset it for you." />
+            <TextBlock Text="Password" Style="{StaticResource Label}" />
+            <PasswordBox x:Name="First" AutomationProperties.Name="Password" />
+            <TextBlock Text="At least 8 characters. Longer is safer." Style="{StaticResource Hint}" Margin="0,6,0,16" />
+            <TextBlock Text="Password again" Style="{StaticResource Label}" />
+            <PasswordBox x:Name="Second" Margin="0,0,0,18" AutomationProperties.Name="Password again" />
+            <TextBlock x:Name="Error" Style="{StaticResource Error}" Text="" />
+            <Button x:Name="Ok" Content="Continue" Style="{StaticResource Primary}" Height="42" IsDefault="True" Click="Continue" />
+        </StackPanel>
+    </Grid>
+</UserControl>

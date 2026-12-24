@@ -1,0 +1,44 @@
+<Window x:Class="Bitgem.Wallet.App.MainWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:l="clr-namespace:Bitgem.Wallet.App"
+        Title="Bitgem Wallet" Icon="bitgem.ico" Width="1080" Height="720" MinWidth="960" MinHeight="640" WindowStartupLocation="CenterScreen"
+        Background="{DynamicResource Win}" Foreground="{DynamicResource Ink}" FontFamily="{StaticResource Body}" FontSize="14" UseLayoutRounding="True" TextOptions.TextFormattingMode="Display">
+    <WindowChrome.WindowChrome><WindowChrome CaptionHeight="36" ResizeBorderThickness="6" GlassFrameThickness="0,0,0,1" UseAeroCaptionButtons="False" /></WindowChrome.WindowChrome>
+    <Grid x:Name="Root">
+        <Grid.RowDefinitions><RowDefinition Height="36" /><RowDefinition /></Grid.RowDefinitions>
+        <Border Background="{DynamicResource Side}">
+            <DockPanel>
+                <l:Logo Width="18" Height="18" Margin="12,0,8,0" />
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                    <Button Style="{StaticResource Chrome}" Tag="M0,5 H10" Click="Minimize" AutomationProperties.Name="Minimize" />
+                    <Button Style="{StaticResource Chrome}" Tag="M0.5,0.5 H9.5 V9.5 H0.5 Z" Click="Maximize" AutomationProperties.Name="Maximize" />
+                    <Button Style="{StaticResource Chrome}" Tag="M0,0 L10,10 M10,0 L0,10" Click="CloseClick" AutomationProperties.Name="Close" />
+                </StackPanel>
+                <TextBlock Text="Bitgem Wallet" FontSize="12" VerticalAlignment="Center" />
+            </DockPanel>
+        </Border>
+        <Grid Grid.Row="1" x:Name="Body">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition /></Grid.ColumnDefinitions>
+            <Border x:Name="Side" Width="228" Background="{DynamicResource Side}" Padding="10,8,10,10">
+                <DockPanel>
+                    <Button x:Name="Switch" DockPanel.Dock="Top" Height="58" Margin="0,0,0,14" Padding="10,0" HorizontalContentAlignment="Stretch" Click="ToWallets" ToolTip="Change wallet">
+                        <Grid>
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="44" /><ColumnDefinition /><ColumnDefinition Width="20" /></Grid.ColumnDefinitions>
+                            <l:Gem x:Name="SwitchGem" Width="34" Height="36" HorizontalAlignment="Left" />
+                            <StackPanel Grid.Column="1"><TextBlock x:Name="SwitchName" TextTrimming="CharacterEllipsis" /><TextBlock x:Name="SwitchBalance" FontSize="12" FontWeight="Normal" Foreground="{DynamicResource Mute}" /></StackPanel>
+                            <Path Grid.Column="2" Data="{StaticResource IconDown}" Style="{StaticResource Icon}" />
+                        </Grid>
+                    </Button>
+                    <StackPanel x:Name="NavTop" DockPanel.Dock="Top" />
+                    <Border DockPanel.Dock="Bottom" BorderBrush="{DynamicResource Line}" BorderThickness="0,1,0,0" Margin="2,8,2,0" Padding="10,10,4,2">
+                        <StackPanel><TextBlock x:Name="StatusTitle" FontSize="12" FontWeight="SemiBold" /><TextBlock x:Name="StatusDetail" FontSize="12" Foreground="{DynamicResource Mute}" TextWrapping="Wrap" MaxHeight="64" /></StackPanel>
+                    </Border>
+                    <StackPanel x:Name="NavBottom" DockPanel.Dock="Bottom" />
+                    <Grid />
+                </DockPanel>
+            </Border>
+            <ContentControl x:Name="Page" Grid.Column="1" Focusable="False" />
+        </Grid>
+        <Grid Grid.Row="1" x:Name="Overlay" Background="#CC07140E" Visibility="Collapsed" KeyboardNavigation.TabNavigation="Cycle">
+            <Border x:Name="DialogBox" Width="430" VerticalAlignment="Center" Background="{DynamicResource Win}" CornerRadius="10" Padding="26"><ContentControl x:Name="Dialog" Focusable="False" /></Border>
+        </Grid>
+    </Grid>
+</Window>

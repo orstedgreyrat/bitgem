@@ -16,7 +16,8 @@
 #include <kernel/messagestartchars.h>
 #include <kernel/notifications_interface.h>
 #include <kernel/types.h>
-#include <pow.h>
+#include <bitgem/consensus/balances.h>
+#include <bitgem/mining/pow_randomx.h>
 #include <primitives/block.h>
 #include <primitives/transaction.h>
 #include <random.h>
@@ -142,11 +143,14 @@ bool BlockTreeDB::LoadBlockIndexGuts(const Consensus::Params& consensusParams, s
                 pindexNew->nTime          = diskindex.nTime;
                 pindexNew->nBits          = diskindex.nBits;
                 pindexNew->nNonce         = diskindex.nNonce;
+                pindexNew->hashStateRoot  = diskindex.hashStateRoot;
+                pindexNew->hashRandomX    = diskindex.hashRandomX;
                 pindexNew->nStatus        = diskindex.nStatus;
                 pindexNew->nTx            = diskindex.nTx;
 
-                if (!CheckProofOfWork(pindexNew->GetBlockHash(), pindexNew->nBits, consensusParams)) {
-                    LogError("%s: CheckProofOfWork failed: %s\n", __func__, pindexNew->ToString());
+                // The full check was done before this header was stored.
+                if (!CheckHeaderCommitment(pindexNew->GetBlockHeader(), consensusParams)) {
+                    LogError("%s: CheckHeaderCommitment failed: %s\n", __func__, pindexNew->ToString());
                     return false;
                 }
 
@@ -343,6 +347,22 @@ void BlockManager::FindFilesToPrune(
     // and validate the snapshot, the target is divided by two so half of the
     // block storage will be reserved for the historical chainstate, and the
     // other half will be reserved for the most-work chainstate.
+    if (IsKeepYear()) {
+        // Every block file whose blocks all lie before the kept balance list goes.
+        const int keep{gembal::KeepFrom(chain.m_chain.Height(), chainman.GetConsensus())};
+        if (keep <= 0) return;
+        const auto [min_block_to_prune, last_block_can_prune] = chain.GetPruneRange(std::min(last_prune, keep - 1));
+        int count{0};
+        for (int fileNumber = 0; fileNumber < this->MaxBlockfileNum(); fileNumber++) {
+            const auto& fileinfo = m_blockfile_info[fileNumber];
+            if (fileinfo.nSize == 0 || fileinfo.nHeightLast > (unsigned)last_block_can_prune || fileinfo.nHeightFirst < (unsigned)min_block_to_prune) continue;
+            PruneOneBlockFile(fileNumber);
+            setFilesToPrune.insert(fileNumber);
+            count++;
+        }
+        LogDebug(BCLog::PRUNE, "keep a year: blocks from %d kept, removed %d blk/rev pairs", keep, count);
+        return;
+    }
     const int num_chainstates{chainman.HistoricalChainstate() ? 2 : 1};
     const auto target = std::max(
         MIN_DISK_SPACE_FOR_BLOCK_FILES, GetPruneTarget() / num_chainstates);
@@ -1067,8 +1087,10 @@ bool BlockManager::ReadBlock(CBlock& block, const FlatFilePos& pos, const std::o
 
     const auto block_hash{block.GetHash()};
 
-    // Check the header
-    if (!CheckProofOfWork(block_hash, block.nBits, GetConsensus())) {
+    // Check the header. The full check was done before the block was stored.
+    // The genesis block is fixed in the code (chainparams checks its hash), so it needs no proof
+    // of work here; that of the main network is only mined on launch day.
+    if (block_hash != GetConsensus().hashGenesisBlock && !CheckHeaderCommitment(block, GetConsensus())) {
         LogError("Errors in block header at %s while reading block", pos.ToString());
         return false;
     }

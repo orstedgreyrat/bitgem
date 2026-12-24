@@ -19,6 +19,9 @@ void RegisterNodeRPCCommands(CRPCTable&);
 void RegisterNetRPCCommands(CRPCTable&);
 void RegisterOutputScriptRPCCommands(CRPCTable&);
 void RegisterRawTransactionRPCCommands(CRPCTable &tableRPC);
+void RegisterMLDSARPCCommands(CRPCTable&); // Bitgem, in bitgem/rpc/mldsa.cpp
+void RegisterStakeRPCCommands(CRPCTable&); // Bitgem, in bitgem/rpc/stake.cpp
+void RegisterContractRPCCommands(CRPCTable&); // Bitgem, in bitgem/rpc/contracts.cpp
 void RegisterSignMessageRPCCommands(CRPCTable&);
 void RegisterSignerRPCCommands(CRPCTable &tableRPC);
 void RegisterTxoutProofRPCCommands(CRPCTable&);
@@ -33,6 +36,9 @@ static inline void RegisterAllCoreRPCCommands(CRPCTable &t)
     RegisterNetRPCCommands(t);
     RegisterOutputScriptRPCCommands(t);
     RegisterRawTransactionRPCCommands(t);
+    RegisterMLDSARPCCommands(t);
+    RegisterStakeRPCCommands(t);
+    RegisterContractRPCCommands(t);
     RegisterSignMessageRPCCommands(t);
 #ifdef ENABLE_EXTERNAL_SIGNER
     RegisterSignerRPCCommands(t);

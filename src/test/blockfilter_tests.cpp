@@ -8,6 +8,7 @@
 #include <blockfilter.h>
 #include <core_io.h>
 #include <primitives/block.h>
+#include <script/script.h>
 #include <serialize.h>
 #include <streams.h>
 #include <undo.h>
@@ -15,6 +16,8 @@
 #include <util/strencodings.h>
 
 #include <boost/test/unit_test.hpp>
+
+#include <ranges>
 
 BOOST_AUTO_TEST_SUITE(blockfilter_tests)
 
@@ -149,10 +152,14 @@ BOOST_AUTO_TEST_CASE(blockfilters_json_test)
 
         unsigned int pos = 0;
         /*int block_height =*/ test[pos++].getInt<int>();
-        BOOST_CHECK(uint256::FromHex(test[pos++].get_str()));
+        // The vectors are Bitcoin blocks: 80 byte headers, filters keyed by
+        // Bitcoin's block hash. Give them an empty hashRandomX and use that key.
+        const uint256 bitcoin_hash{*Assert(uint256::FromHex(test[pos++].get_str()))};
 
         CBlock block;
-        BOOST_REQUIRE(DecodeHexBlk(block, test[pos++].get_str()));
+        std::string block_hex{test[pos++].get_str()};
+        block_hex.insert(160, 64, '0');
+        BOOST_REQUIRE(DecodeHexBlk(block, block_hex));
 
         CBlockUndo block_undo;
         block_undo.vtxundo.emplace_back();
@@ -168,8 +175,22 @@ BOOST_AUTO_TEST_CASE(blockfilters_json_test)
         std::vector<unsigned char> filter_basic = ParseHex(test[pos++].get_str());
         uint256 filter_header_basic{*Assert(uint256::FromHex(test[pos++].get_str()))};
 
-        BlockFilter computed_filter_basic(BlockFilterType::BASIC, block, block_undo);
+        // Same elements as BlockFilter(BASIC, block, block_undo), with Bitcoin's key.
+        GCSFilter::ElementSet elements;
+        for (const auto& tx : block.vtx) {
+            for (const CTxOut& out : tx->vout) {
+                if (!out.scriptPubKey.empty() && out.scriptPubKey[0] != OP_RETURN) elements.emplace(out.scriptPubKey.begin(), out.scriptPubKey.end());
+            }
+        }
+        for (const CTxOut& prev : tx_undo.vprevout | std::views::transform([](const Coin& c) -> const CTxOut& { return c.out; })) {
+            if (!prev.scriptPubKey.empty() && prev.scriptPubKey[0] != OP_RETURN) elements.emplace(prev.scriptPubKey.begin(), prev.scriptPubKey.end());
+        }
+        GCSFilter::Params params{bitcoin_hash.GetUint64(0), bitcoin_hash.GetUint64(1), BASIC_FILTER_P, BASIC_FILTER_M};
+        BlockFilter computed_filter_basic(BlockFilterType::BASIC, bitcoin_hash, GCSFilter{params, elements}.GetEncoded(), /*skip_decode_check=*/false);
         BOOST_CHECK(computed_filter_basic.GetFilter().GetEncoded() == filter_basic);
+        // The real constructor gives the same filter, keyed by the Bitgem block hash.
+        BlockFilter bitgem_filter(BlockFilterType::BASIC, block, block_undo);
+        BOOST_CHECK(bitgem_filter.GetFilter().GetN() == elements.size());
 
         uint256 computed_header_basic = computed_filter_basic.ComputeHeader(prev_filter_header_basic);
         BOOST_CHECK(computed_header_basic == filter_header_basic);

@@ -1,0 +1,16 @@
+<UserControl x:Class="Bitgem.Wallet.App.Pages.KeysPage" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:l="clr-namespace:Bitgem.Wallet.App">
+    <DockPanel Margin="34,26,34,10">
+        <DockPanel DockPanel.Dock="Top" Margin="0,0,0,16"><Button DockPanel.Dock="Right" Content="Hide keys" Click="Back" /><TextBlock x:Name="Heading" Style="{StaticResource H1}" Margin="0" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" /></DockPanel>
+        <Border DockPanel.Dock="Top" Background="{DynamicResource WarnBg}" CornerRadius="8" Padding="16,12" Margin="0,0,0,8"><TextBlock x:Name="Warning" Foreground="{DynamicResource Warn}" TextWrapping="Wrap" /></Border>
+        <TextBlock x:Name="Error" DockPanel.Dock="Top" Style="{StaticResource Error}" Text="" Margin="0,8,0,0" />
+        <ListBox x:Name="Rows" Style="{StaticResource Rows}">
+            <ListBox.ItemTemplate><DataTemplate>
+                <Grid>
+                    <Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                    <StackPanel VerticalAlignment="Center" Margin="0,0,16,0"><TextBlock Text="{Binding Coins}" FontWeight="SemiBold" /><TextBlock Text="{Binding Address}" FontFamily="{StaticResource Mono}" FontSize="12" Foreground="{DynamicResource Mute}" TextTrimming="CharacterEllipsis" /></StackPanel>
+                    <Button Grid.Column="1" Content="Show key" Height="34" VerticalAlignment="Center" Margin="0,0,6,0" Click="ShowKey" />
+                </Grid>
+            </DataTemplate></ListBox.ItemTemplate>
+        </ListBox>
+    </DockPanel>
+</UserControl>

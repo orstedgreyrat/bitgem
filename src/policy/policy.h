@@ -36,6 +36,8 @@ inline constexpr unsigned int MINIMUM_BLOCK_RESERVED_WEIGHT{2000};
 inline constexpr unsigned int DEFAULT_BLOCK_MIN_TX_FEE{1};
 /** The maximum weight for transactions we're willing to relay/mine */
 inline constexpr int32_t MAX_STANDARD_TX_WEIGHT{400'000};
+/** Bitgem: the most gas one contract call may ask for to be relayed (the block holds 150 million). */
+inline constexpr int64_t MAX_STANDARD_CALL_GAS{30'000'000};
 /** The minimum non-witness size for transactions we're willing to relay/mine: one larger than 64  */
 inline constexpr unsigned int MIN_STANDARD_TX_NONWITNESS_SIZE{65};
 /** Maximum number of signature check operations in an IsStandard() P2SH script */
@@ -107,7 +109,8 @@ inline constexpr script_verify_flags MANDATORY_SCRIPT_VERIFY_FLAGS{SCRIPT_VERIFY
                                                              SCRIPT_VERIFY_CHECKLOCKTIMEVERIFY |
                                                              SCRIPT_VERIFY_CHECKSEQUENCEVERIFY |
                                                              SCRIPT_VERIFY_WITNESS |
-                                                             SCRIPT_VERIFY_TAPROOT};
+                                                             SCRIPT_VERIFY_TAPROOT |
+                                                             SCRIPT_VERIFY_MLDSA};
 
 /**
  * Standard script verification flags that standard transactions will comply

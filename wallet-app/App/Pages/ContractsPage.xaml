@@ -1,0 +1,41 @@
+<UserControl x:Class="Bitgem.Wallet.App.Pages.ContractsPage" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:l="clr-namespace:Bitgem.Wallet.App">
+    <DockPanel Margin="34,26,34,14">
+        <TextBlock DockPanel.Dock="Top" Text="Contracts" Style="{StaticResource H1}" />
+        <Grid DockPanel.Dock="Top" Height="196">
+            <l:Facets x:Name="Back" />
+            <Grid Margin="28,20" TextElement.Foreground="White">
+                <StackPanel VerticalAlignment="Top">
+                    <TextBlock Text="Contract account" />
+                    <TextBlock x:Name="Balance" FontFamily="{StaticResource Display}" FontSize="38" FontWeight="SemiBold" Typography.NumeralAlignment="Tabular" TextTrimming="CharacterEllipsis" Text="-" />
+                    <StackPanel Orientation="Horizontal" Margin="0,2,0,0">
+                        <TextBox x:Name="Account" Style="{StaticResource Copyable}" Foreground="White" FontSize="13" TextWrapping="NoWrap" VerticalAlignment="Center" AutomationProperties.Name="Contract account address" />
+                        <Button x:Name="CopyButton" Style="{StaticResource Link}" Foreground="White" Margin="8,0,0,0" Click="Copy" />
+                    </StackPanel>
+                </StackPanel>
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Bottom" HorizontalAlignment="Right">
+                    <Button x:Name="MoveIn" Style="{StaticResource OnColor}" Content="Move in" Margin="0,0,10,0" Click="ToMoveIn" />
+                    <Button x:Name="MoveOut" Style="{StaticResource OnColor}" Content="Move out" Margin="0,0,10,0" Click="ToMoveOut" />
+                    <Button x:Name="CallButton" Style="{StaticResource OnColor}" Content="Call a contract" Click="ToCall" />
+                </StackPanel>
+            </Grid>
+        </Grid>
+        <Border x:Name="Notice" DockPanel.Dock="Top" Margin="0,14,0,0" CornerRadius="8" Background="{DynamicResource WarnBg}" Padding="16,8" TextElement.Foreground="{DynamicResource Warn}" Visibility="Collapsed">
+            <DockPanel><Button x:Name="Prepare" DockPanel.Dock="Right" Content="Put 0.1 GEM there" Margin="16,0,0,0" Click="PrepareKey" /><TextBlock x:Name="NoticeText" TextWrapping="Wrap" VerticalAlignment="Center" /></DockPanel>
+        </Border>
+        <Grid Margin="0,16,0,0">
+            <Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="18" /><ColumnDefinition /></Grid.ColumnDefinitions>
+            <Border Style="{StaticResource Box}" Padding="18,12">
+                <DockPanel>
+                    <DockPanel DockPanel.Dock="Top" Margin="0,0,0,6"><Button DockPanel.Dock="Right" Content="Add a token" Style="{StaticResource Link}" Click="AddToken" /><TextBlock Text="Tokens" Style="{StaticResource H2}" VerticalAlignment="Center" /></DockPanel>
+                    <ScrollViewer VerticalScrollBarVisibility="Auto" Focusable="False"><StackPanel x:Name="Tokens" /></ScrollViewer>
+                </DockPanel>
+            </Border>
+            <Border Grid.Column="2" Style="{StaticResource Box}" Padding="18,12">
+                <DockPanel>
+                    <TextBlock DockPanel.Dock="Top" Text="Calls" Style="{StaticResource H2}" Margin="0,4,0,8" />
+                    <ScrollViewer VerticalScrollBarVisibility="Auto" Focusable="False"><StackPanel x:Name="Calls" /></ScrollViewer>
+                </DockPanel>
+            </Border>
+        </Grid>
+    </DockPanel>
+</UserControl>

@@ -568,7 +568,9 @@ public:
      */
     bool IsUnspendable() const
     {
-        return (size() > 0 && *begin() == OP_RETURN) || (size() > MAX_SCRIPT_SIZE);
+        // Bitgem: a contract call output (OP_4 <20 bytes>) moves its GEM into the account
+        // state and never enters the UTXO set (bitgem/evm/calls.h).
+        return (size() > 0 && *begin() == OP_RETURN) || (size() > MAX_SCRIPT_SIZE) || (size() == 22 && (*this)[0] == OP_4 && (*this)[1] == 20);
     }
 
     void clear()

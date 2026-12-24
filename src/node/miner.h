@@ -65,6 +65,9 @@ private:
 
     // Information on the current status of the block
     uint64_t nBlockWeight;
+    // Bitgem: bytes so far, signatures included, and the size limit of this block (bitgem/consensus/blocksize.h).
+    uint64_t nBlockSize{0};
+    uint64_t m_size_limit{0};
     uint64_t nBlockTx;
     uint64_t nBlockSigOpsCost;
     CAmount nFees;
@@ -98,6 +101,8 @@ private:
     void resetBlock();
     /** Add a tx to the block */
     void AddToBlock(const CTxMemPoolEntry& entry);
+    /** Run the contract calls of the chosen transactions, add the settlement and the state root (bitgem/evm/calls.h). */
+    void RunContracts(const CBlockIndex* prev, const std::vector<std::pair<uint256, CAmount>>& payouts) EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
 
     // Methods for how to add transactions to a block.
     /** Add transactions based on chunk feerate
@@ -108,7 +113,7 @@ private:
 
     // helper functions for addChunks()
     /** Test if a new chunk would "fit" in the block */
-    bool TestChunkBlockLimits(int64_t chunk_weight, int64_t chunk_sigops_cost) const;
+    bool TestChunkBlockLimits(int64_t chunk_weight, int64_t chunk_sigops_cost, int64_t chunk_size) const;
     /** Perform locktime checks on each transaction in a chunk:
       * This check should always succeed, and is here
       * only as an extra check in case of a bug */

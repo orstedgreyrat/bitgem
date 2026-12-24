@@ -99,6 +99,14 @@ std::string ScriptErrorString(const ScriptError serror)
             return "Using non-compressed keys in segwit";
         case SCRIPT_ERR_SCHNORR_SIG_SIZE:
             return "Invalid Schnorr signature size";
+        case SCRIPT_ERR_MLDSA_SIG_SIZE:
+            return "Invalid ML-DSA signature size";
+        case SCRIPT_ERR_MLDSA_SIG_HASHTYPE:
+            return "Invalid ML-DSA signature hash type";
+        case SCRIPT_ERR_MLDSA_SIG:
+            return "Invalid ML-DSA signature";
+        case SCRIPT_ERR_MLDSA_PUBKEY_SIZE:
+            return "Invalid ML-DSA public key size";
         case SCRIPT_ERR_SCHNORR_SIG_HASHTYPE:
             return "Invalid Schnorr signature hash type";
         case SCRIPT_ERR_SCHNORR_SIG:

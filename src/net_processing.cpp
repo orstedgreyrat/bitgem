@@ -7,6 +7,8 @@
 
 #include <addrman.h>
 #include <arith_uint256.h>
+#include <bitgem/consensus/balances.h>
+#include <util/fs_helpers.h>
 #include <banman.h>
 #include <blockencodings.h>
 #include <blockfilter.h>
@@ -946,6 +948,29 @@ private:
                                                 std::chrono::seconds average_interval,
                                                 uint64_t network_key) EXCLUSIVE_LOCKS_REQUIRED(g_msgproc_mutex);
 
+
+    /**
+     * Bitgem: a new node that keeps one year starts from a monthly balance list
+     * instead of block 0, once the chain is older than that (bitgem/consensus/balances.h).
+     * It takes the list from one peer at a time, then the block after its base,
+     * checks the commitment in that block and loads the list.
+     */
+    struct BalanceFetch {
+        const CBlockIndex* base{nullptr};
+        NodeId peer{-1};
+        uint64_t offset{0};
+        uint64_t total{0};
+        std::chrono::seconds asked{0};
+        std::optional<gembal::ListInfo> info; //!< the whole file is here and reads well
+        bool asked_block{false};
+        bool done{false};
+        std::set<NodeId> lacking; //!< peers that do not have it, or sent a bad one
+    };
+    BalanceFetch m_balance GUARDED_BY(cs_main);
+    fs::path BalanceTemp() const { return BalanceListDir(m_chainman) / "download.tmp"; }
+    /** The base whose list is still needed, or nullptr when blocks are fetched as usual. Asks this peer for the next piece if it is its turn. */
+    const CBlockIndex* BalanceStep(CNode& node, Peer& peer, std::chrono::seconds now) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+    void BalanceRestart(NodeId bad) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 
     // All of the following cache a recent block, and are protected by m_most_recent_block_mutex
     Mutex m_most_recent_block_mutex;
@@ -5101,6 +5126,85 @@ void PeerManagerImpl::ProcessMessage(Peer& peer, CNode& pfrom, const std::string
         return;
     }
 
+    if (msg_type == NetMsgType::GETBALANCES) {
+        uint256 hash;
+        uint64_t offset;
+        vRecv >> hash >> offset;
+        std::vector<unsigned char> data;
+        uint64_t total{0};
+        const CBlockIndex* base{WITH_LOCK(cs_main, return m_chainman.m_blockman.LookupBlockIndex(hash))};
+        if (base) {
+            const fs::path path{gembal::ListPath(BalanceListDir(m_chainman), base->nHeight, hash)};
+            std::error_code ec;
+            const auto size{fs::file_size(path, ec)};
+            if (!ec && offset < size) {
+                AutoFile file{fsbridge::fopen(path, "rb")};
+                if (!file.IsNull()) {
+                    try {
+                        data.resize(std::min<uint64_t>(1'000'000, size - offset));
+                        file.seek(offset, SEEK_SET);
+                        file >> std::span<unsigned char>{data};
+                        total = size;
+                    } catch (const std::exception&) {
+                        data.clear();
+                    }
+                }
+            }
+        }
+        LogDebug(BCLog::NET, "balance list %s from %u: %u of %u bytes to peer=%d", hash.ToString(), offset, data.size(), total, pfrom.GetId());
+        MakeAndPushMessage(pfrom, NetMsgType::BALANCES, hash, offset, total, data);
+        return;
+    }
+
+    if (msg_type == NetMsgType::BALANCES) {
+        uint256 hash;
+        uint64_t offset, total;
+        std::vector<unsigned char> data;
+        vRecv >> hash >> offset >> total >> data;
+        LOCK(cs_main);
+        BalanceFetch& b{m_balance};
+        if (b.done || !b.base || b.info || b.peer != pfrom.GetId() || hash != b.base->GetBlockHash() || offset != b.offset) return;
+        if (total == 0 || data.empty() || offset + data.size() > total || (b.total != 0 && total != b.total)) {
+            LogInfo("Peer %d does not have the balance list of block %d", pfrom.GetId(), b.base->nHeight);
+            if (b.total != 0 && total != 0 && total != b.total) BalanceRestart(pfrom.GetId()); // another file: start again
+            b.lacking.insert(pfrom.GetId());
+            b.peer = -1;
+            return;
+        }
+        {
+            AutoFile file{fsbridge::fopen(BalanceTemp(), offset == 0 ? "wb" : "ab")};
+            bool ok{!file.IsNull()};
+            if (ok) {
+                try { file << std::span<const unsigned char>{data}; } catch (const std::exception&) { ok = false; }
+                ok = file.fclose() == 0 && ok;
+            }
+            if (!ok) {
+                LogError("Balance list: cannot write %s", fs::PathToString(BalanceTemp()));
+                b.peer = -1;
+                return;
+            }
+        }
+        b.offset += data.size();
+        b.total = total;
+        b.asked = GetTime<std::chrono::seconds>();
+        if (b.offset < total) {
+            MakeAndPushMessage(pfrom, NetMsgType::GETBALANCES, hash, b.offset);
+            return;
+        }
+        const auto info{gembal::ReadList(BalanceTemp(), nullptr)};
+        if (!info || info->base_hash != hash || info->base_height != b.base->nHeight) {
+            LogInfo("Peer %d sent a balance list of block %d that does not read well", pfrom.GetId(), b.base->nHeight);
+            BalanceRestart(pfrom.GetId());
+            return;
+        }
+        b.info = info;
+        const CBlockIndex* next{m_chainman.m_best_header->GetAncestor(b.base->nHeight + 1)};
+        MakeAndPushMessage(pfrom, NetMsgType::GETDATA, std::vector<CInv>{CInv{MSG_BLOCK | GetFetchFlags(peer), next->GetBlockHash()}});
+        b.asked_block = true;
+        LogInfo("Balance list of block %d received: %u coins; checking it against block %d", b.base->nHeight, info->coins, next->nHeight);
+        return;
+    }
+
     if (msg_type == NetMsgType::BLOCK)
     {
         // Ignore block received while importing
@@ -5130,9 +5234,23 @@ void PeerManagerImpl::ProcessMessage(Peer& peer, CNode& pfrom, const std::string
         bool min_pow_checked = false;
         {
             LOCK(cs_main);
+            // Bitgem: the block after the base of the balance list being fetched. Its commitment says whether the list is right.
+            if (BalanceFetch& b{m_balance}; b.info && !b.done && b.base && pblock->hashPrevBlock == b.base->GetBlockHash() &&
+                m_chainman.m_best_header && m_chainman.m_best_header->GetAncestor(b.base->nHeight + 1) && m_chainman.m_best_header->GetAncestor(b.base->nHeight + 1)->GetBlockHash() == hash) {
+                if (gembal::FindCommitment(*pblock->vtx[0]) != b.info->commitment) {
+                    LogInfo("The balance list from peer %d does not match the commitment in block %d", b.peer, b.base->nHeight + 1);
+                    BalanceRestart(b.peer);
+                } else if (auto loaded{m_chainman.LoadBalanceList(BalanceTemp(), *b.info)}; !loaded) {
+                    LogError("Balance list: %s", util::ErrorString(loaded).original);
+                    BalanceRestart(-1);
+                } else {
+                    b.done = true;
+                    forceProcessing = true;
+                }
+            }
             // Always process the block if we requested it, since we may
             // need it even when it's not a candidate for a new best tip.
-            forceProcessing = IsBlockRequested(hash);
+            forceProcessing = forceProcessing || IsBlockRequested(hash);
             RemoveBlockRequest(hash, pfrom.GetId());
             // mapBlockSource is only used for punishing peers and setting
             // which peers send us compact blocks, so the race between here and
@@ -6056,6 +6174,69 @@ void PeerManagerImpl::ProcessAddrs(std::string_view msg_type, CNode& pfrom, Peer
     }
 }
 
+void PeerManagerImpl::BalanceRestart(NodeId bad)
+{
+    AssertLockHeld(cs_main);
+    if (bad != -1) m_balance.lacking.insert(bad);
+    m_balance.peer = -1;
+    m_balance.offset = m_balance.total = 0;
+    m_balance.info.reset();
+    m_balance.asked_block = false;
+    std::error_code ec;
+    fs::remove(BalanceTemp(), ec);
+}
+
+const CBlockIndex* PeerManagerImpl::BalanceStep(CNode& node, Peer& peer, std::chrono::seconds now)
+{
+    AssertLockHeld(cs_main);
+    if (m_balance.done || !m_chainman.m_blockman.IsKeepYear()) return nullptr;
+    const auto& params{m_chainman.GetConsensus()};
+    const CBlockIndex* best{m_chainman.m_best_header};
+    if (!m_balance.base) {
+        const CBlockIndex* tip{m_chainman.ActiveChain().Tip()};
+        if (!tip || tip->nHeight != 0 || !best) {
+            if (tip && tip->nHeight != 0) m_balance.done = true; // this node started its chain already
+            return nullptr;
+        }
+        const int keep{gembal::KeepFrom(best->nHeight, params)};
+        const bool synced{best->Time() > NodeClock::now() - 24h};
+        if (keep <= 0) {
+            if (synced) m_balance.done = true; // the chain is younger than a year: from block 0
+            return nullptr;
+        }
+        if (!synced) return best; // wait for all headers before choosing the list
+        m_balance.base = best->GetAncestor(keep);
+        TryCreateDirectories(BalanceListDir(m_chainman));
+        std::error_code ec;
+        fs::remove(BalanceTemp(), ec);
+        LogInfo("The chain is older than a year: starting from the balance list of block %d instead of block 0", keep);
+    }
+    const CBlockIndex* base{m_balance.base};
+    const CBlockIndex* next{best->GetAncestor(base->nHeight + 1)};
+    if (m_balance.peer != -1 && now > m_balance.asked + 60s) {
+        LogInfo("Peer %d did not answer for the balance list in time", m_balance.peer);
+        m_balance.lacking.insert(m_balance.peer);
+        m_balance.peer = -1;
+        m_balance.asked_block = false;
+    }
+    if (m_balance.lacking.size() > 32) m_balance.lacking.clear(); // try everyone again
+    if (m_balance.peer == -1 && next && CanServeBlocks(peer) && !m_balance.lacking.contains(node.GetId())) {
+        ProcessBlockAvailability(node.GetId());
+        const CNodeState* state{State(node.GetId())};
+        if (state && state->pindexBestKnownBlock && state->pindexBestKnownBlock->GetAncestor(next->nHeight) == next) {
+            m_balance.peer = node.GetId();
+            m_balance.asked = now;
+            if (!m_balance.info) {
+                MakeAndPushMessage(node, NetMsgType::GETBALANCES, base->GetBlockHash(), m_balance.offset);
+            } else {
+                MakeAndPushMessage(node, NetMsgType::GETDATA, std::vector<CInv>{CInv{MSG_BLOCK | GetFetchFlags(peer), next->GetBlockHash()}});
+                m_balance.asked_block = true;
+            }
+        }
+    }
+    return base;
+}
+
 bool PeerManagerImpl::SendMessages(CNode& node)
 {
     AssertLockNotHeld(m_tx_download_mutex);
@@ -6508,7 +6689,9 @@ bool PeerManagerImpl::SendMessages(CNode& node)
         // Message: getdata (blocks)
         //
         std::vector<CInv> vGetData;
-        if (CanServeBlocks(peer) && ((sync_blocks_and_headers_from_peer && !IsLimitedPeer(peer)) || !m_chainman.IsInitialBlockDownload()) && state.vBlocksInFlight.size() < MAX_BLOCKS_IN_TRANSIT_PER_PEER) {
+        // Bitgem: while a new node fetches its balance list, it asks for no other blocks.
+        const bool balance_wait{BalanceStep(node, peer, std::chrono::duration_cast<std::chrono::seconds>(current_time)) != nullptr};
+        if (!balance_wait && CanServeBlocks(peer) && ((sync_blocks_and_headers_from_peer && !IsLimitedPeer(peer)) || !m_chainman.IsInitialBlockDownload()) && state.vBlocksInFlight.size() < MAX_BLOCKS_IN_TRANSIT_PER_PEER) {
             std::vector<const CBlockIndex*> vToDownload;
             NodeId staller = -1;
             auto get_inflight_budget = [&state]() {

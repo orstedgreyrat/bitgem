@@ -1,0 +1,46 @@
+<UserControl x:Class="Bitgem.Wallet.App.Pages.CallPage" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:l="clr-namespace:Bitgem.Wallet.App">
+    <ScrollViewer VerticalScrollBarVisibility="Auto" Focusable="False"><StackPanel Margin="34,26,34,30">
+        <TextBlock x:Name="Heading" Style="{StaticResource H1}" Text="Call a contract" />
+        <Grid><Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="30" /><ColumnDefinition Width="290" /></Grid.ColumnDefinitions>
+            <StackPanel>
+                <WrapPanel x:Name="Kinds" Margin="0,0,0,12" />
+                <StackPanel x:Name="CallArea">
+                    <TextBlock Text="Contract" Style="{StaticResource Label}" />
+                    <TextBox x:Name="Contract" FontFamily="{StaticResource Mono}" MaxLength="42" Tag="0x... Leave empty to make a new contract" TextChanged="Changed" AutomationProperties.Name="Contract address" />
+                    <TextBlock x:Name="ContractHint" Style="{StaticResource Hint}" MinHeight="17" />
+                    <TextBlock Text="What to do" Style="{StaticResource Label}" Margin="0,4,0,6" />
+                    <ComboBox x:Name="Action" HorizontalAlignment="Left" MinWidth="320" SelectionChanged="ActionChanged" AutomationProperties.Name="What to do" />
+                    <StackPanel x:Name="TokenArea" Margin="0,10,0,0">
+                        <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="2*" /><ColumnDefinition Width="12" /><ColumnDefinition /></Grid.ColumnDefinitions>
+                            <StackPanel><TextBlock x:Name="ToLabel" Text="To" Style="{StaticResource Label}" /><TextBox x:Name="TokenTo" FontFamily="{StaticResource Mono}" MaxLength="42" Tag="0x..." TextChanged="Changed" AutomationProperties.Name="To account" /></StackPanel>
+                            <StackPanel Grid.Column="2"><TextBlock Text="Amount" Style="{StaticResource Label}" /><Grid><TextBox x:Name="TokenAmount" MaxLength="60" TextChanged="Changed" AutomationProperties.Name="Token amount" /><TextBlock x:Name="TokenUnit" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,12,0" Foreground="{DynamicResource Mute}" IsHitTestVisible="False" /></Grid></StackPanel>
+                        </Grid>
+                        <TextBlock x:Name="TokenHint" Style="{StaticResource Hint}" MinHeight="17" />
+                    </StackPanel>
+                    <StackPanel x:Name="DataArea" Margin="0,10,0,0">
+                        <TextBlock x:Name="DataLabel" Text="Data (hex)" Style="{StaticResource Label}" />
+                        <TextBox x:Name="Data" FontFamily="{StaticResource Mono}" Height="62" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" Tag="The input bytes of the call, in hex" TextChanged="Changed" AutomationProperties.Name="Call data" />
+                    </StackPanel>
+                </StackPanel>
+                <TextBlock x:Name="ValueLabel" Text="GEM to send with it" Style="{StaticResource Label}" Margin="0,10,0,6" />
+                <Grid><TextBox x:Name="Value" Height="48" FontSize="20" MaxLength="30" TextChanged="Changed" AutomationProperties.Name="GEM" /><TextBlock Text="GEM" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,12,0" Foreground="{DynamicResource Mute}" IsHitTestVisible="False" /></Grid>
+                <TextBlock x:Name="ValueHint" Style="{StaticResource Hint}" MinHeight="17" />
+                <TextBlock Text="Network fee" Style="{StaticResource Label}" Margin="0,10,0,6" />
+                <ContentControl x:Name="FeeHost" Focusable="False" />
+                <Border x:Name="Tried" CornerRadius="8" Padding="14,10" Margin="0,14,0,0" Visibility="Collapsed"><TextBlock x:Name="TriedText" TextWrapping="Wrap" /></Border>
+            </StackPanel>
+            <Border Grid.Column="2" Style="{StaticResource Box}" VerticalAlignment="Top"><StackPanel>
+                <TextBlock Text="Summary" Style="{StaticResource H2}" Margin="0,0,0,8" />
+                <DockPanel Margin="0,8"><TextBlock Text="Does" Foreground="{DynamicResource Mute}" /><TextBlock x:Name="SumDoes" TextAlignment="Right" TextTrimming="CharacterEllipsis" Margin="12,0,0,0" /></DockPanel>
+                <DockPanel Margin="0,8"><TextBlock x:Name="SumValueName" Text="GEM sent with it" Foreground="{DynamicResource Mute}" /><TextBlock x:Name="SumValue" TextAlignment="Right" Typography.NumeralAlignment="Tabular" /></DockPanel>
+                <DockPanel Margin="0,8"><TextBlock Text="Gas, at most" Foreground="{DynamicResource Mute}" /><TextBlock x:Name="SumGas" TextAlignment="Right" Typography.NumeralAlignment="Tabular" /></DockPanel>
+                <DockPanel Margin="0,8"><TextBlock Text="Network fee" Foreground="{DynamicResource Mute}" /><TextBlock x:Name="SumFee" TextAlignment="Right" Typography.NumeralAlignment="Tabular" /></DockPanel>
+                <DockPanel Margin="0,8"><TextBlock Text="Unused gas" Foreground="{DynamicResource Mute}" /><TextBlock Text="back to the account" TextAlignment="Right" /></DockPanel>
+                <Border BorderBrush="{DynamicResource Line}" BorderThickness="0,1,0,0" Margin="0,6,0,0" Padding="0,14,0,8"><DockPanel TextElement.FontWeight="SemiBold"><TextBlock Text="Fee, at most" /><TextBlock x:Name="SumTotal" TextAlignment="Right" Typography.NumeralAlignment="Tabular" /></DockPanel></Border>
+                <TextBlock x:Name="Error" Style="{StaticResource Error}" Text="" Margin="0,8,0,0" />
+                <Button x:Name="Ok" Content="Send call" Style="{StaticResource Primary}" Margin="0,12,0,0" IsEnabled="False" IsDefault="True" Click="Review" />
+                <Button Content="Cancel" Margin="0,8,0,0" Click="Cancel" />
+            </StackPanel></Border>
+        </Grid>
+    </StackPanel></ScrollViewer>
+</UserControl>

@@ -39,6 +39,7 @@ add_executable(test_bitcoin
   coinsviewoverlay_tests.cpp
   common_url_tests.cpp
   compress_tests.cpp
+  contracts_tests.cpp
   crypto_tests.cpp
   cuckoocache_tests.cpp
   dbwrapper_tests.cpp
@@ -64,6 +65,11 @@ add_executable(test_bitcoin
   merkle_tests.cpp
   merkleblock_tests.cpp
   miner_tests.cpp
+  balances_tests.cpp
+  blocksize_tests.cpp
+  evm_tests.cpp
+  finality_tests.cpp
+  mldsa_tests.cpp
   miniminer_tests.cpp
   miniscript_tests.cpp
   minisketch_tests.cpp
@@ -169,6 +175,9 @@ target_link_libraries(test_bitcoin
   bitcoin_consensus
   minisketch
   secp256k1
+  mldsa_native
+  bitgem_evm
+  bitgem_finality
   Boost::headers
   $<TARGET_NAME_IF_EXISTS:USDT::headers>
 )

@@ -1,0 +1,55 @@
+// Copyright (c) 2026-present The Bitgem developers
+// Distributed under the MIT software license, see the accompanying
+// file COPYING or https://opensource.org/license/mit/.
+
+package org.bitgem.miner
+
+import android.app.ActivityManager
+import android.content.Context
+
+/** What the person chose, kept on the phone. Only the test network for now. */
+class Prefs(context: Context) {
+    private val p = context.getSharedPreferences("miner", Context.MODE_PRIVATE)
+    val cores = Runtime.getRuntime().availableProcessors()
+    /** Fast mode needs 2.3 GB; phones with less than 6 GB start with light mode. */
+    private val bigMemory = ActivityManager.MemoryInfo().also { (context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).getMemoryInfo(it) }.totalMem >= 6L shl 30
+
+    var address: String get() = p.getString("address", "")!!; set(v) = p.edit().putString("address", v).apply()
+    var chargingOnly: Boolean get() = p.getBoolean("charging", true); set(v) = p.edit().putBoolean("charging", v).apply()
+    var screenOffOnly: Boolean get() = p.getBoolean("screenOff", false); set(v) = p.edit().putBoolean("screenOff", v).apply()
+    var threads: Int get() = p.getInt("threads", maxOf(1, cores / 2)).coerceIn(1, cores); set(v) = p.edit().putInt("threads", v).apply()
+    var pauseAbove: Int get() = p.getInt("pauseAbove", 42); set(v) = p.edit().putInt("pauseAbove", v).apply()
+    var light: Boolean get() = p.getBoolean("light", !bigMemory); set(v) = p.edit().putBoolean("light", v).apply()
+    /** A member to try first, chosen by the person; empty: any known member. */
+    var helper: String get() = p.getString("helper", DEFAULT_HELPER)!!; set(v) = p.edit().putString("helper", v).apply()
+    var wanted: Boolean get() = p.getBoolean("wanted", false); set(v) = p.edit().putBoolean("wanted", v).apply()
+
+    companion object {
+        const val NET = "tgem"
+        const val POOL_PORT = 34446
+        /** Where a new phone starts looking for members: the meeting point of the test network. More seeds,
+         *  run by different people, come into this list before the launch; any one of them is enough. */
+        val SEEDS = listOf("testnet.bitgem.org:34446")
+        const val DEFAULT_HELPER = ""
+        const val RESUME_BELOW = 5
+    }
+}
+
+/** Checks a GEM address (bech32m, witness version 2, 32 bytes) of the test network. */
+object GemAddress {
+    private const val CHARSET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
+    private fun polymod(v: IntArray): Int {
+        val g = intArrayOf(0x3b6a57b2, 0x26508e6d, 0x1ea119fa, 0x3d4233dd, 0x2a1462b3)
+        var chk = 1
+        for (x in v) { val b = chk ushr 25; chk = (chk and 0x1ffffff) shl 5 xor x; for (i in 0..4) if ((b shr i) and 1 == 1) chk = chk xor g[i] }
+        return chk
+    }
+    fun valid(a: String, hrp: String = Prefs.NET): Boolean {
+        val s = a.trim().lowercase()
+        if (!s.startsWith(hrp + "1") || s.length != hrp.length + 1 + 1 + 52 + 6) return false
+        val data = s.substring(hrp.length + 1).map { CHARSET.indexOf(it) }
+        if (data.any { it < 0 } || data[0] != 2) return false
+        val v = hrp.map { it.code shr 5 } + 0 + hrp.map { it.code and 31 } + data
+        return polymod(v.toIntArray()) == 0x2bc830a3
+    }
+}

@@ -1,79 +1,46 @@
-Bitcoin Core integration/staging tree
-=====================================
+# Bitgem (GEM)
 
-https://bitcoincore.org
+The node, the miner, the wallet and the explorer of Bitgem, a coin that is mined with an ordinary CPU.
 
-For an immediately usable, binary version of the Bitcoin Core software, see
-https://bitcoincore.org/en/download/.
+Bitgem is in development. Only its test network runs, and test coins have no value. Nobody outside the project has reviewed this code yet.
 
-What is Bitcoin Core?
----------------------
+- Website and whitepaper: https://bitgem.org
+- Finished programs: https://github.com/orstedgreyrat/bitgem.org/releases
 
-Bitcoin Core connects to the Bitcoin peer-to-peer network to download and fully
-validate blocks and transactions. It also includes a wallet and graphical user
-interface, which can be optionally built.
+## What is different from Bitcoin Core
 
-Further information about Bitcoin Core is available in the [doc folder](/doc).
+The node is made from Bitcoin Core 32.2. The first commit here holds that version, the next ones what Bitgem changes.
 
-License
--------
+- Signatures with ML-DSA-44 (`src/mldsa-native`), which is made to resist quantum computers
+- Mining with RandomX (`src/randomx`)
+- At most 44 million GEM, and a block about every 5 minutes
+- Validators, who lock GEM and make blocks final (`src/bitgem/finality`)
+- Contracts for the EVM (`src/evmone`), in development
 
-Bitcoin Core is released under the terms of the MIT license. See [COPYING](COPYING) for more
-information or see https://opensource.org/license/MIT.
+## Folders
 
-Development Process
--------------------
+| Folder | Content |
+|---|---|
+| `src` | The node. Most code of Bitgem itself is in `src/bitgem` |
+| `wallet-app` | The apps in C#: `App` is the wallet for Windows, `Miner` and `MinerLinux` the miner with a window, `MinerCli` the miner for the command line and for servers, `Validator`, `Explorer`, and `Core`, which all of them share |
+| `android` | Wallet and miner for Android |
 
-The `master` branch is regularly built (see `doc/build-*.md` for instructions) and tested, but it is not guaranteed to be
-completely stable. [Tags](https://github.com/bitcoin/bitcoin/tags) are created
-regularly from release branches to indicate new official, stable release versions of Bitcoin Core.
+## Build the node on Linux
 
-The https://github.com/bitcoin-core/gui repository is used exclusively for the
-development of the GUI. Its master branch is identical in all monotree
-repositories. Release branches and tags do not exist, so please do not fork
-that repository unless it is for development reasons.
+Ubuntu 24.04 or newer:
 
-The contribution workflow is described in [CONTRIBUTING.md](CONTRIBUTING.md)
-and useful hints for developers can be found in [doc/developer-notes.md](doc/developer-notes.md).
+    sudo apt install build-essential cmake pkg-config libboost-dev libsqlite3-dev libevent-dev
+    cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_GUI=OFF -DWITH_ZMQ=OFF -DBUILD_TESTS=OFF -DBUILD_BENCH=OFF -DBUILD_FUZZ_BINARY=OFF -DENABLE_EXTERNAL_SIGNER=OFF -DENABLE_IPC=OFF
+    cmake --build build --parallel --target bitcoind bitcoin-cli bitgem_miner bitgem_keys
 
-Testing
--------
+The programs `bitgemd`, `bitgem-cli` and `bitgem-miner` are then in `build/bin`. To join the test network:
 
-Testing and code review is the bottleneck for development; we get more pull
-requests than we can review and test on short notice. Please be patient and help out by testing
-other people's pull requests, and remember this is a security-critical project where any mistake might cost people
-lots of money.
+    build/bin/bitgemd -chain=test -addnode=testnet.bitgem.org
 
-### Automated Testing
+## Build the apps
 
-Developers are strongly encouraged to write [unit tests](src/test/README.md) for new code, and to
-submit new unit tests for old code. Unit tests can be compiled and run
-(assuming they weren't disabled during the generation of the build system) with: `ctest`. Further details on running
-and extending unit tests can be found in [/src/test/README.md](/src/test/README.md).
+With the .NET 10 SDK, for example `dotnet build wallet-app/Miner -c Release` on Windows or `dotnet build wallet-app/MinerLinux -c Release` on Linux.
 
-There are also [regression and integration tests](/test), written
-in Python.
-These tests can be run (if the [test dependencies](/test) are installed) with: `build/test/functional/test_runner.py`
-(assuming `build` is your build directory).
+## Licence
 
-The CI (Continuous Integration) systems make sure that every pull request is tested on Windows, Linux, and macOS.
-The CI must pass on all commits before merge to avoid unrelated CI failures on new pull requests.
-
-### Manual Quality Assurance (QA) Testing
-
-Changes should be tested by somebody other than the developer who wrote the
-code. This is especially important for large or high-risk changes. It is useful
-to add a test plan to the pull request description if testing the changes is
-not straightforward.
-
-Translations
-------------
-
-Changes to translations as well as new translations can be submitted to
-[Bitcoin Core's Transifex page](https://explore.transifex.com/bitcoin/bitcoin/).
-
-Translations are periodically pulled from Transifex and merged into the git repository. See the
-[translation process](doc/translation_process.md) for details on how this works.
-
-**Important**: We do not accept translation changes as GitHub pull requests because the next
-pull from Transifex would automatically overwrite them again.
+MIT, see `COPYING`. The folders `src/randomx`, `src/evmone`, `src/intx` and `src/mldsa-native` have their own licence files.

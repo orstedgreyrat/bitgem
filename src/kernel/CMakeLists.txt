@@ -42,12 +42,19 @@ add_library(bitcoinkernel
   ../policy/settings.cpp
   ../policy/truc_policy.cpp
   ../pow.cpp
+  ../bitgem/mining/pow_randomx.cpp
   ../primitives/block.cpp
   ../primitives/transaction.cpp
   ../pubkey.cpp
   ../random.cpp
   ../randomenv.cpp
   ../script/interpreter.cpp
+  ../bitgem/crypto/mldsa.cpp
+  ../bitgem/consensus/balances.cpp
+  ../bitgem/consensus/blocksize.cpp
+  ../bitgem/evm/store.cpp
+  ../bitgem/finality/chain.cpp
+  ../bitgem/finality/finality.cpp
   ../script/script.cpp
   ../script/script_error.cpp
   ../script/sigcache.cpp
@@ -103,6 +110,9 @@ target_link_libraries(bitcoinkernel
     core_interface
     kernel_warn_interface
     secp256k1_objs
+    randomx
+    mldsa_native
+    bitgem_evm
     $<$<PLATFORM_ID:Windows>:bcrypt>
     $<TARGET_NAME_IF_EXISTS:USDT::headers>
     Boost::headers

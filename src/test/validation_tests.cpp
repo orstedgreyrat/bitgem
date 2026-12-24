@@ -13,6 +13,7 @@
 #include <util/chaintype.h>
 #include <validation.h>
 
+#include <limits>
 #include <string>
 
 #include <test/util/setup_common.h>
@@ -21,49 +22,64 @@
 
 BOOST_FIXTURE_TEST_SUITE(validation_tests, BasicTestingSetup)
 
-static void TestBlockSubsidyHalvings(const Consensus::Params& consensusParams)
-{
-    int maxHalvings = 64;
-    CAmount nInitialSubsidy = 50 * COIN;
-
-    CAmount nPreviousSubsidy = nInitialSubsidy * 2; // for height == 0
-    BOOST_CHECK_EQUAL(nPreviousSubsidy, nInitialSubsidy * 2);
-    for (int nHalvings = 0; nHalvings < maxHalvings; nHalvings++) {
-        int nHeight = nHalvings * consensusParams.nSubsidyHalvingInterval;
-        CAmount nSubsidy = GetBlockSubsidy(nHeight, consensusParams);
-        BOOST_CHECK(nSubsidy <= nInitialSubsidy);
-        BOOST_CHECK_EQUAL(nSubsidy, nPreviousSubsidy / 2);
-        nPreviousSubsidy = nSubsidy;
-    }
-    BOOST_CHECK_EQUAL(GetBlockSubsidy(maxHalvings * consensusParams.nSubsidyHalvingInterval, consensusParams), 0);
-}
-
-static void TestBlockSubsidyHalvings(int nSubsidyHalvingInterval)
-{
-    Consensus::Params consensusParams;
-    consensusParams.nSubsidyHalvingInterval = nSubsidyHalvingInterval;
-    TestBlockSubsidyHalvings(consensusParams);
-}
-
 BOOST_AUTO_TEST_CASE(block_subsidy_test)
 {
     const auto chainParams = CreateChainParams(*m_node.args, ChainType::MAIN);
-    TestBlockSubsidyHalvings(chainParams->GetConsensus()); // As in main
-    TestBlockSubsidyHalvings(150); // As in regtest
-    TestBlockSubsidyHalvings(1000); // Just another interval
+    const auto& consensus = chainParams->GetConsensus();
+
+    BOOST_CHECK_EQUAL(GetBlockSubsidy(-1, consensus), 0);
+    BOOST_CHECK_EQUAL(GetBlockSubsidy(0, consensus), 0); // no premine in the genesis block
+    BOOST_CHECK_EQUAL(GetBlockSubsidy(1, consensus), CAmount{7253257371}); // 72.53257371 GEM
+    BOOST_CHECK_EQUAL(GetBlockSubsidy(std::numeric_limits<int>::max(), consensus), 0);
+
+    // 4 years (of 365 days) of 5 minute blocks halve the reward, to within 0.01%.
+    const int four_years{4 * 365 * 24 * 12};
+    for (int period = 1; period <= 5; ++period) {
+        const double expected = 7253257371.0 / (1 << period);
+        BOOST_CHECK_CLOSE(double(GetBlockSubsidy(1 + period * four_years, consensus)), expected, 0.01 * period);
+    }
 }
 
 BOOST_AUTO_TEST_CASE(subsidy_limit_test)
 {
     const auto chainParams = CreateChainParams(*m_node.args, ChainType::MAIN);
-    CAmount nSum = 0;
-    for (int nHeight = 0; nHeight < 14000000; nHeight += 1000) {
-        CAmount nSubsidy = GetBlockSubsidy(nHeight, chainParams->GetConsensus());
-        BOOST_CHECK(nSubsidy <= 50 * COIN);
-        nSum += nSubsidy * 1000;
-        BOOST_CHECK(MoneyRange(nSum));
+    const auto& consensus = chainParams->GetConsensus();
+
+    // Walk over every block until the reward ends, without the cache that
+    // GetBlockSubsidy() uses, and compare on many heights.
+    CAmount issued{0};
+    CAmount previous{MAX_MONEY};
+    int height{1};
+    for (;; ++height) {
+        const CAmount subsidy{(MAX_MONEY - issued) / SUBSIDY_DIVISOR};
+        if (height % 997 == 0 || height % 1024 <= 1) {
+            if (GetBlockSubsidy(height, consensus) != subsidy) BOOST_FAIL("wrong subsidy at height " << height);
+        }
+        if (subsidy == 0) break;
+        if (subsidy > previous) BOOST_FAIL("subsidy grew at height " << height);
+        previous = subsidy;
+        issued += subsidy;
+        if (issued > MAX_MONEY) BOOST_FAIL("cap exceeded at height " << height);
     }
-    BOOST_CHECK_EQUAL(nSum, CAmount{2099999997690000});
+    BOOST_CHECK_EQUAL(height - 1, 14123368); // last block with a reward, after about 134 years
+    BOOST_CHECK_EQUAL(GetBlockSubsidy(height - 1, consensus), 1);
+    BOOST_CHECK_EQUAL(GetBlockSubsidy(height, consensus), 0);
+    BOOST_CHECK_EQUAL(MAX_MONEY - issued, SUBSIDY_DIVISOR - 1);
+}
+
+BOOST_AUTO_TEST_CASE(network_identity_test)
+{
+    // Nothing that a Bitcoin node or wallet uses to recognise its own network.
+    const auto main = CreateChainParams(*m_node.args, ChainType::MAIN);
+    BOOST_CHECK_EQUAL(main->Bech32HRP(), "gem");
+    BOOST_CHECK_EQUAL(main->GetConsensus().nPowTargetSpacing, 300);
+    for (const auto chain : {ChainType::MAIN, ChainType::TESTNET, ChainType::TESTNET4, ChainType::SIGNET, ChainType::REGTEST}) {
+        const auto params = CreateChainParams(*m_node.args, chain);
+        BOOST_CHECK_EQUAL(params->GenesisBlock().vtx.at(0)->GetValueOut(), 0);
+        BOOST_CHECK(params->GenesisBlock().vtx.at(0)->vout.at(0).scriptPubKey.IsUnspendable());
+        BOOST_CHECK(params->FixedSeeds().empty());
+        if (chain != ChainType::REGTEST) BOOST_CHECK(params->DNSSeeds().empty());
+    }
 }
 
 BOOST_AUTO_TEST_CASE(signet_parse_tests)
@@ -142,11 +158,11 @@ BOOST_AUTO_TEST_CASE(test_assumeutxo)
     }
 
     const auto out110 = *params->AssumeutxoForHeight(110);
-    BOOST_CHECK_EQUAL(out110.hash_serialized.ToString(), "86e9a1205b418b16dde3a18a78c730e30137e28466bda5dbf6b33ab8fc05447c");
+    BOOST_CHECK_EQUAL(out110.hash_serialized.ToString(), "8a82b48d196b1d4e95ede82053a2e510d6ea7c57e6f1d343a0a43a86595cbe51");
     BOOST_CHECK_EQUAL(out110.m_chain_tx_count, 111U);
 
-    const auto out110_2 = *params->AssumeutxoForBlockhash(uint256{"135eec25a6fb277884e5824e7aa7d052c4868161c99a5122170b5266f86c273d"});
-    BOOST_CHECK_EQUAL(out110_2.hash_serialized.ToString(), "86e9a1205b418b16dde3a18a78c730e30137e28466bda5dbf6b33ab8fc05447c");
+    const auto out110_2 = *params->AssumeutxoForBlockhash(uint256{"745958d6bce1f7948f20b1a088d9ef3afd030b194f25feca4b038edfc5fb68ce"});
+    BOOST_CHECK_EQUAL(out110_2.hash_serialized.ToString(), "8a82b48d196b1d4e95ede82053a2e510d6ea7c57e6f1d343a0a43a86595cbe51");
     BOOST_CHECK_EQUAL(out110_2.m_chain_tx_count, 111U);
 }
 

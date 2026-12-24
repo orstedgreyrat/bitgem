@@ -26,10 +26,14 @@ struct CompressedHeader {
     uint32_t nTime{0};
     uint32_t nBits{0};
     uint32_t nNonce{0};
+    uint256 hashStateRoot;
+    uint256 hashRandomX;
 
     CompressedHeader()
     {
         hashMerkleRoot.SetNull();
+        hashStateRoot.SetNull();
+        hashRandomX.SetNull();
     }
 
     explicit CompressedHeader(const CBlockHeader& header)
@@ -37,7 +41,9 @@ struct CompressedHeader {
           hashMerkleRoot{header.hashMerkleRoot},
           nTime{header.nTime},
           nBits{header.nBits},
-          nNonce{header.nNonce}
+          nNonce{header.nNonce},
+          hashStateRoot{header.hashStateRoot},
+          hashRandomX{header.hashRandomX}
     {
     }
 
@@ -50,6 +56,8 @@ struct CompressedHeader {
         ret.nTime = nTime;
         ret.nBits = nBits;
         ret.nNonce = nNonce;
+        ret.hashStateRoot = hashStateRoot;
+        ret.hashRandomX = hashRandomX;
         return ret;
     };
 };

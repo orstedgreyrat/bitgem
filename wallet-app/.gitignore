@@ -1,0 +1,4 @@
+# Results of dotnet build and publish
+bin/
+obj/
+*.user
