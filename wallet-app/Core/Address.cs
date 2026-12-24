@@ -36,8 +36,8 @@ public sealed record Network(string Chain, string Hrp, string Folder, bool Pract
 /// <summary>Where a person can thank the developers of Bitgem. A key is the same on every network, only the first letters of its address differ.</summary>
 public static class Donation
 {
-    private const string Given = "gemrt1zc09480nxwrk6fktpgr8w5ketd0r2l7x5epj8hfvyu88xlfltnsrs86ey5q";
-    public static string AddressOn(Network net) => Bech32m.Encode(net.Hrp, Bech32m.Decode(Given, Network.Local));
+    private const string Given = "gem1z26r76790fkrrkq0npf6e9w8wu4g2hy207c0j5a47p9deug42zamsvkhr82";
+    public static string AddressOn(Network net) => Bech32m.Encode(net.Hrp, Bech32m.Decode(Given, Network.Main));
 }
 
 /// <summary>Bitgem addresses: witness version 2, 32 bytes, bech32m (BIP 350).</summary>
