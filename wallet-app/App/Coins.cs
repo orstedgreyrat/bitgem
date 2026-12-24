@@ -121,7 +121,7 @@ public static class Coins
         var w = S.Current!;
         var value = new TextBlock { Text = S.Balance(w, a), FontWeight = FontWeights.SemiBold, HorizontalAlignment = HorizontalAlignment.Right };
         value.Typography.NumeralAlignment = FontNumeralAlignment.Tabular;
-        var state = Muted(w.NetProblems.ContainsKey(a.NetId) ? "Not connected" : a.IsGem && w.Maturing > 0 ? $"{S.Show(w.Maturing)} maturing" : a.IsBitcoin && w.BtcPending > 0 ? $"{S.Bitcoin(w.BtcPending)} on the way" : a.IsGem ? "Practice coin" : a.TestName.Length > 0 ? "Test coin" : S.Worth(w, a));
+        var state = Muted(w.NetProblems.ContainsKey(a.NetId) ? "Not connected" : a.IsGem && w.Maturing > 0 ? $"{S.Show(w.Maturing)} maturing" : a.IsBitcoin && w.BtcPending > 0 ? $"{S.Bitcoin(w.BtcPending)} on the way" : a.IsGem ? (Session.Net.Practice ? "Practice coin" : Session.Net.Chain == "test" ? "Test coin" : "") : a.TestName.Length > 0 ? "Test coin" : S.Worth(w, a));
         state.HorizontalAlignment = HorizontalAlignment.Right;
         var b = new Button { Style = (Style)Application.Current.FindResource("CoinRow"), Content = Line(a, new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 4, 0), Children = { value, state } }, tag) };
         if (w.NetProblems.TryGetValue(a.NetId, out var why)) b.ToolTip = why;
