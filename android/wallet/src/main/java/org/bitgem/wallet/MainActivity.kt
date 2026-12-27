@@ -32,6 +32,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
@@ -55,6 +57,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -90,22 +93,24 @@ class MainActivity : ComponentActivity() {
         if (!BuildConfigShots.allow(this)) window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
         RecoveryWords.list = assets.open("english.txt").bufferedReader().readLines().map { it.trim() }.filter { it.isNotEmpty() }
         if (BuildConfigShots.allow(this) && intent.getBooleanExtra("selftest", false)) Thread { SelfTest.run() }.start()
-        val vault = Vault(this)
+        val wallets = Wallets(this)
         // Only for tests of debug builds on an emulator: another network and server, and a code without the camera.
         if (BuildConfigShots.allow(this) && android.os.Build.HARDWARE == "ranchu") {
             if (intent.getStringExtra("net") == "regtest") Vault.NET = Network.Local
-            intent.getStringExtra("server")?.let { vault.server = it }
+            intent.getStringExtra("server")?.let { Vault(this, Vault.FIRST).server = it }
             testCode = intent.getStringExtra("link")
         }
         setContent {
             MaterialTheme(colorScheme = lightColorScheme(primary = Brand, background = Win, surface = Card, onSurface = Ink)) {
-                var has by remember { mutableStateOf(vault.exists) }
+                var open by remember { mutableStateOf(wallets.open) }
                 Surface(Modifier.fillMaxSize(), color = Win, contentColor = Ink) {
                     Box(Modifier.safeDrawingPadding()) {
-                        if (has) {
-                            LaunchedEffect(Unit) { WalletModel.open(vault) }
-                            App(vault) { WalletModel.close(); vault.forget(); has = false }
-                        } else Welcome(vault) { has = true }
+                        val vault = open
+                        if (vault == null) Welcome { open = wallets.add(it) }
+                        else key(vault.id) {
+                            remember { WalletModel.open(vault) } // before the first look at its state
+                            App(vault, wallets, choose = { wallets.choose(it); open = it }) { WalletModel.close(); wallets.forget(vault); open = wallets.open }
+                        }
                     }
                 }
             }
@@ -140,12 +145,22 @@ internal fun rememberUnlock(): (String, () -> Unit) -> Unit {
 
 // ---------------------------------------------------------------- start: a new wallet or recovery words
 
+/** With [back] it adds a wallet to those that are here already. */
 @Composable
-private fun Welcome(vault: Vault, done: () -> Unit) {
+private fun Welcome(back: (() -> Unit)? = null, done: (ByteArray) -> Unit) {
     var step by remember { mutableStateOf("start") }
     var entropy by remember { mutableStateOf<ByteArray?>(null) }
-    BackHandler(step != "start") { step = if (step == "check") "words" else "start" }
-    when (step) {
+    BackHandler(step != "start" || back != null) { if (step == "start") back?.invoke() else step = if (step == "check") "words" else "start" }
+    fun save(e: ByteArray) { try { done(e) } finally { e.wipe() } }
+    if (step == "start" && back != null) Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 8.dp)) {
+        Header("Add a wallet", back = back)
+        Text("Your other wallets stay on this phone. Each wallet has recovery words of its own.", color = Mute, style = small)
+        Spacer(Modifier.height(20.dp))
+        Primary("Create a new wallet") { entropy = WalletModel.newEntropy(); step = "words" }
+        Spacer(Modifier.height(10.dp))
+        Secondary("I have recovery words") { step = "restore" }
+    }
+    else when (step) {
         "start" -> Column(Modifier.fillMaxSize().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
             Image(painterResource(R.drawable.gem_logo), null, Modifier.size(96.dp))
             Text("Bitgem Wallet", fontSize = 24.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(top = 16.dp))
@@ -158,8 +173,8 @@ private fun Welcome(vault: Vault, done: () -> Unit) {
         "words" -> ShowWords(RecoveryWords.fromEntropy(entropy!!), "Write down these 24 words",
             "They are the only way to get this wallet back if you lose the phone. Anyone who sees them can take its coins. Keep them on paper, not in a photo.",
             "I wrote them down", back = { step = "start" }) { step = "check" }
-        "check" -> CheckWords(RecoveryWords.fromEntropy(entropy!!), back = { step = "words" }) { vault.save(entropy!!, "Main wallet"); entropy!!.wipe(); done() }
-        "restore" -> Restore(back = { step = "start" }) { e -> vault.save(e, "Main wallet"); e.wipe(); done() }
+        "check" -> CheckWords(RecoveryWords.fromEntropy(entropy!!), back = { step = "words" }) { save(entropy!!) }
+        "restore" -> Restore(back = { step = "start" }) { e -> save(e) }
     }
 }
 
@@ -221,7 +236,7 @@ private fun Restore(back: () -> Unit, done: (ByteArray) -> Unit) {
 // ---------------------------------------------------------------- the wallet
 
 @Composable
-private fun App(vault: Vault, forget: () -> Unit) {
+private fun App(vault: Vault, wallets: Wallets, choose: (Vault) -> Unit, forget: () -> Unit) {
     var tab by remember { mutableStateOf("home") }
     var page by remember { mutableStateOf(if (testCode != null) "miner" else "") }
     BackHandler(page.isNotEmpty() || tab != "home") { if (page.isNotEmpty()) page = "" else tab = "home" }
@@ -230,10 +245,12 @@ private fun App(vault: Vault, forget: () -> Unit) {
             when {
                 page == "send" -> SendScreen(back = { page = "" })
                 page == "receive" -> ReceiveScreen(back = { page = "" })
+                page == "wallets" -> WalletsScreen(vault, wallets.all, choose = { if (it.id == vault.id) page = "" else choose(it) }, add = { page = "add" }, back = { page = "" })
+                page == "add" -> Welcome(back = { page = "wallets" }) { val v = wallets.add(it); if (v.id == vault.id) page = "" else choose(v) }
                 page == "miner" -> MinerScreen(testCode, back = { testCode = null; page = "" })
-                tab == "home" -> HomeScreen(vault, send = { page = "send" }, receive = { page = "receive" }, scan = { page = "miner" })
+                tab == "home" -> HomeScreen(vault, send = { page = "send" }, receive = { page = "receive" }, scan = { page = "miner" }, wallets = { page = "wallets" })
                 tab == "activity" -> ActivityScreen(vault)
-                else -> SettingsScreen(vault, forget)
+                else -> SettingsScreen(vault, wallets = { page = "wallets" }, forget)
             }
         }
         HorizontalDivider(color = Line)
@@ -254,14 +271,17 @@ private fun NavItem(label: String, icon: ImageVector, on: Boolean, modifier: Mod
 }
 
 @Composable
-private fun HomeScreen(vault: Vault, send: () -> Unit, receive: () -> Unit, scan: () -> Unit) {
+private fun HomeScreen(vault: Vault, send: () -> Unit, receive: () -> Unit, scan: () -> Unit, wallets: () -> Unit) {
     val ui by WalletModel.ui.collectAsStateWithLifecycle()
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp)) {
         Row(Modifier.fillMaxWidth().height(52.dp), verticalAlignment = Alignment.CenterVertically) {
-            Image(painterResource(R.drawable.gem_logo), null, Modifier.size(40.dp))
-            Column(Modifier.weight(1f).padding(start = 10.dp)) {
-                Text(vault.name, fontWeight = FontWeight.Medium, fontSize = 16.sp)
-                Text(Vault.NET.label, color = Mute, style = small)
+            Row(Modifier.weight(1f).padding(end = 8.dp).clip(RoundedCornerShape(10.dp)).clickable(onClickLabel = "Change wallet", onClick = wallets).padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Image(painterResource(R.drawable.gem_logo), null, Modifier.size(40.dp))
+                Column(Modifier.weight(1f, fill = false).padding(start = 10.dp)) {
+                    Text(vault.name, fontWeight = FontWeight.Medium, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(Vault.NET.label, color = Mute, style = small)
+                }
+                Icon(Icons.Filled.ArrowDropDown, null, tint = Ink, modifier = Modifier.padding(start = 4.dp).size(24.dp))
             }
             Secondary("Scan", Modifier.width(88.dp), onClick = scan)
         }
@@ -290,6 +310,29 @@ private fun HomeScreen(vault: Vault, send: () -> Unit, receive: () -> Unit, scan
             Column(Modifier.weight(1f).padding(start = 12.dp)) { Text("Bitgem", fontWeight = FontWeight.Medium, style = small); Text("GEM", color = Mute, style = small) }
             Text(if (ui.loading) "…" else Amount.short(ui.available + ui.pending), fontWeight = FontWeight.Medium, style = small)
         }
+    }
+}
+
+/** The wallets on this phone: a tap opens one. */
+@Composable
+private fun WalletsScreen(open: Vault, all: List<Vault>, choose: (Vault) -> Unit, add: () -> Unit, back: () -> Unit) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp)) {
+        Header("Wallets", back = back)
+        all.forEach { v ->
+            val on = v.id == open.id
+            Row(Modifier.fillMaxWidth().clickable { choose(v) }.padding(vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                Image(painterResource(R.drawable.gem_logo), null, Modifier.size(34.dp))
+                Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                    Text(v.name, fontWeight = FontWeight.Medium, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(if (on) "Open now" else "Tap to open", color = if (on) Brand else Mute, style = small)
+                }
+                if (on) Icon(Icons.Filled.Check, null, tint = Brand, modifier = Modifier.size(24.dp))
+            }
+            HorizontalDivider(color = Line)
+        }
+        Spacer(Modifier.height(20.dp))
+        Primary("Add a wallet", onClick = add)
+        Spacer(Modifier.height(16.dp))
     }
 }
 
@@ -488,7 +531,7 @@ private fun GemSlider(value: Float, onChange: (Float) -> Unit, range: ClosedFloa
 }
 
 @Composable
-private fun SettingsScreen(vault: Vault, forget: () -> Unit) {
+private fun SettingsScreen(vault: Vault, wallets: () -> Unit, forget: () -> Unit) {
     var times by remember { mutableFloatStateOf(vault.finalTimes.toFloat()) }
     var server by remember { mutableStateOf(vault.server) }
     var name by remember { mutableStateOf(vault.name) }
@@ -502,6 +545,13 @@ private fun SettingsScreen(vault: Vault, forget: () -> Unit) {
     }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp)) {
         Header("Settings")
+        Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f).padding(end = 12.dp)) { Text("Wallets", fontWeight = FontWeight.Medium, style = small); Text("Change the wallet or add another one", color = Mute, style = small) }
+            Secondary("Wallets", Modifier.width(132.dp), onClick = wallets)
+        }
+        HorizontalDivider(color = Line)
+        MinerRow()
+        HorizontalDivider(color = Line)
         Column(Modifier.padding(vertical = 10.dp)) {
             val t = times.roundToInt()
             Text("Received GEM is final after", fontWeight = FontWeight.Medium, style = small)
@@ -538,7 +588,7 @@ private fun SettingsScreen(vault: Vault, forget: () -> Unit) {
         Spacer(Modifier.height(16.dp))
     }
     if (asking) AlertDialog(onDismissRequest = { asking = false },
-        title = { Text("Remove this wallet?") },
+        title = { Text("Remove ${vault.name}?") },
         text = { Text("Its coins stay on the network, but only its recovery words can open it again. Make sure you have them.") },
         confirmButton = { TextButton({ asking = false; unlock("Remove this wallet") { forget() } }) { Text("Remove", color = Bad) } },
         dismissButton = { TextButton({ asking = false }) { Text("Keep", color = Brand) } })

@@ -16,10 +16,13 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
@@ -31,10 +34,53 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+
+/**
+ * The connection to Bitgem Miner in Settings. Revoke makes this wallet refuse the Miner's requests until it is connected again.
+ * It is off while a validator of this wallet has GEM locked, and while the server does not say whether it has.
+ */
+@Composable
+internal fun MinerRow() {
+    val ui by WalletModel.ui.collectAsStateWithLifecycle()
+    val scope = rememberCoroutineScope()
+    var on by remember { mutableStateOf(WalletModel.miner == true) }
+    var locked by remember { mutableStateOf<Long?>(null) }
+    var problem by remember { mutableStateOf<String?>(null) }
+    var asking by remember { mutableStateOf(false) }
+    suspend fun look(): Boolean {
+        try { locked = withContext(Dispatchers.IO) { WalletModel.locked() }; problem = null }
+        catch (e: CancellationException) { throw e }
+        catch (e: Exception) { locked = null; problem = "Cannot check now whether GEM is locked. Try again later." }
+        return locked == 0L
+    }
+    LaunchedEffect(ui.height) { look() }
+    val gem = locked ?: 0
+    val free = locked == 0L
+    Column(Modifier.fillMaxWidth().padding(vertical = 12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                Text("Bitgem Miner", fontWeight = FontWeight.Medium, style = small)
+                Text(when {
+                    gem > 0 -> "Validator: %,d GEM locked. You can revoke after the GEM are taken back.".format(java.util.Locale.US, gem)
+                    !on -> "Not connected"
+                    else -> problem ?: if (free) "Connected" else "Connected · checking…"
+                }, color = Mute, style = small)
+            }
+            if (on || gem > 0) Secondary("Revoke", Modifier.width(132.dp).alpha(if (free) 1f else 0.4f)) { if (free) asking = true }
+        }
+    }
+    if (asking) AlertDialog(onDismissRequest = { asking = false },
+        title = { Text("Revoke Bitgem Miner?") },
+        text = { Text("This wallet will refuse its requests until you connect it again. The PC still knows your address, which cannot spend anything. To clear it there too, press Disconnect on the Validator page.") },
+        // Asked again: GEM may have been locked since the page was opened.
+        confirmButton = { TextButton({ asking = false; scope.launch { if (look()) { WalletModel.miner = false; on = false } } }) { Text("Revoke", color = Bad) } },
+        dismissButton = { TextButton({ asking = false }) { Text("Keep", color = Brand) } })
+}
 
 /** Scans the code of Bitgem Miner, shows what it asks for, and does it after the phone's screen lock. */
 @Composable
@@ -61,6 +107,10 @@ internal fun MinerScreen(given: String?, back: () -> Unit) {
                 val a = withContext(Dispatchers.IO) { l = MinerLink.open(text); l!!.ask(JSONObject().put("hello", 1)) }
                 if (a.getString("net") != Vault.NET.chain) throw WalletException("That Bitgem Miner runs on another network than this wallet.")
                 if (a.getString("what") == "bond" && a.getString("owner") != WalletModel.stakeAddress()) throw WalletException("That Bitgem Miner is connected to another wallet. Press Disconnect there, then connect this one.")
+                if (a.getString("what") == "bond") {
+                    if (WalletModel.miner == false) throw WalletException("You revoked Bitgem Miner in this wallet. Press Disconnect on its Validator page, then connect this wallet again.")
+                    WalletModel.miner = true // connected with an older version of this app
+                }
                 link = l; asks = a
             } catch (e: Exception) { l?.close(); problem = e.message ?: "It did not work. Try again." }
             busy = null
@@ -104,7 +154,7 @@ internal fun MinerScreen(given: String?, back: () -> Unit) {
                 Primary("Connect") {
                     unlock("Connect to Bitgem Miner") {
                         val l = link
-                        if (l != null) act("Connecting…") { l.ask(JSONObject().put("address", WalletModel.stakeAddress())); "Connected" to "Bitgem Miner has your address. Go on there." }
+                        if (l != null) act("Connecting…") { l.ask(JSONObject().put("address", WalletModel.stakeAddress())); WalletModel.miner = true; "Connected" to "Bitgem Miner has your address. Go on there." }
                     }
                 }
                 Spacer(Modifier.height(12.dp))

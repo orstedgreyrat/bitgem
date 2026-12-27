@@ -18,13 +18,20 @@ class Server(private val base: String) {
     /** Sends a signed payment. Returns its id, or throws [WalletException] with the reason the network gave. */
     fun send(raw: ByteArray): String = post("/api/send", JSONObject().put("hex", raw.hex())).getString("id")
 
-    private fun post(path: String, body: JSONObject): JSONObject {
+    /** The validators whose GEM are locked: they leave this list when their GEM are taken back. Each has the id of its key. */
+    fun validators(): JSONArray = ask("/api/validators", null).getJSONArray("validators")
+
+    private fun post(path: String, body: JSONObject) = ask(path, body)
+
+    private fun ask(path: String, body: JSONObject?): JSONObject {
         val c = URL(base.trimEnd('/') + path).openConnection() as HttpURLConnection
         try {
             c.connectTimeout = 8000; c.readTimeout = 15000
-            c.requestMethod = "POST"; c.doOutput = true
-            c.setRequestProperty("Content-Type", "application/json")
-            c.outputStream.use { it.write(body.toString().toByteArray()) }
+            if (body != null) {
+                c.requestMethod = "POST"; c.doOutput = true
+                c.setRequestProperty("Content-Type", "application/json")
+                c.outputStream.use { it.write(body.toString().toByteArray()) }
+            }
             val ok = c.responseCode in 200..299
             val text = (if (ok) c.inputStream else c.errorStream)?.use { it.readBytes().toString(Charsets.UTF_8) } ?: ""
             if (!ok) throw WalletException(runCatching { JSONObject(text).getString("error") }.getOrDefault("The server answered ${c.responseCode}"))

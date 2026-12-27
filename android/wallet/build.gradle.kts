@@ -13,8 +13,8 @@ android {
         applicationId = "org.bitgem.wallet"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.1.1"
         ndk { abiFilters += listOf("arm64-v8a") }
     }
     // The release key stays outside the source. scripts/build-android.sh release says where it is and asks its password.

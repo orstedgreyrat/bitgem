@@ -7,6 +7,7 @@ package org.bitgem.wallet
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
 import org.json.JSONObject
 import java.security.SecureRandom
 
@@ -18,6 +19,8 @@ class Activity(val kind: Kind, val tx: String, val address: String, val value: L
 class Coin(val tx: String, val n: Int, val address: String, val value: Long, val height: Int, val maturing: Boolean)
 
 data class Ui(
+    /** The id of the wallet that this is about. */
+    val wallet: String = "",
     val ready: Boolean = false,
     val loading: Boolean = true,
     val problem: String? = null,
@@ -37,18 +40,61 @@ class Payment(val address: String, val value: Long, val fee: Long, val rate: Dou
     val total get() = value + fee
 }
 
-/**
- * The wallet while the app runs, as Core/WalletService.cs on the PC but with a server in place of the node:
- * it derives 100 addresses ahead on both chains, asks the server for their coins, and signs payments itself.
- */
+/** The wallet that is open while the app runs. One at a time: the others are only opened when the person chooses them. */
 object WalletModel {
-    const val AHEAD = 100
-    private const val MIN_CHANGE = 1000L
-    private const val MAX_INPUTS = 100
-
     private val _ui = MutableStateFlow(Ui())
     val ui: StateFlow<Ui> = _ui
-    lateinit var vault: Vault
+    @Volatile private var current: OpenWallet? = null
+    private val now get() = current ?: throw WalletException("No wallet is open.")
+
+    /** Opens a wallet of this phone in place of the one that was open. */
+    fun open(v: Vault) {
+        if (current?.vault?.id == v.id) return
+        current?.close()
+        val w = OpenWallet(v) { me, change -> _ui.update { if (current === me) change(it) else it } }
+        current = w
+        _ui.value = Ui(wallet = v.id)
+        w.start()
+    }
+
+    fun close() { current?.close(); current = null; _ui.value = Ui() }
+
+    fun refreshSoon() { current?.refreshSoon() }
+    fun state(a: Activity): String = current?.state(a) ?: ""
+    fun plan(address: String, value: Long?, rate: Double): Payment = now.plan(address, value, rate)
+    fun send(p: Payment, note: String): String = now.send(p, note)
+    fun stakeAddress(): String = now.stakeAddress()
+    fun bond(link: MinerLink, o: BondOrder): Boolean = now.bond(link, o)
+
+    /** Whole GEM that a validator of the open wallet has locked, also while the bond waits for its block. Throws when the server does not say. */
+    fun locked(): Long = now.locked()
+    var miner: Boolean?
+        get() = now.vault.miner
+        set(v) { now.vault.miner = v }
+
+    /** New words for a new wallet: 24 words, 256 bits. */
+    fun newEntropy(): ByteArray = ByteArray(32).also { SecureRandom().nextBytes(it) }
+}
+
+/**
+ * One open wallet, as Core/WalletService.cs on the PC but with a server in place of the node:
+ * it derives 100 addresses ahead on both chains, asks the server for their coins, and signs payments itself.
+ * Its addresses and coins are its own, so an answer that comes after another wallet was opened cannot mix with that one.
+ */
+private class OpenWallet(val vault: Vault, private val tell: (OpenWallet, (Ui) -> Ui) -> Unit) {
+    private companion object {
+        const val AHEAD = 100
+        const val MIN_CHANGE = 1000L
+        /** The server takes 200 kB, and each coin needs 3.8 kB of signature and key; a bond adds up to 8 kB of records. */
+        const val MAX_INPUTS = 50
+        /** Validators that one wallet can have, one after the other. */
+        const val VALIDATORS = 4
+    }
+
+    /** What was shown last about this wallet, also when another one is on the screen now. */
+    @Volatile private var ui = Ui(wallet = vault.id)
+    @Synchronized private fun show(change: (Ui) -> Ui) { ui = change(ui); val new = ui; tell(this) { new } }
+
     private val own = HashMap<String, Pair<Int, Int>>()
     private val chains = arrayOf(ArrayList<String>(), ArrayList<String>())
     private var coins: List<Coin> = emptyList()
@@ -56,19 +102,17 @@ object WalletModel {
     private var loop: Job? = null
     private val net get() = Vault.NET
 
-    /** Opens the wallet of this phone: derives its addresses (a second or two) and starts asking the server. */
-    fun open(v: Vault) {
-        vault = v
-        if (_ui.value.ready || loop != null) return
+    /** Derives the addresses (a second or two) and starts asking the server. */
+    fun start() {
         loop = scope.launch {
             try { derive(0, vault.nextReceive + AHEAD); derive(1, vault.nextChange + AHEAD) }
-            catch (e: Exception) { _ui.value = _ui.value.copy(problem = "Cannot read the keys of this wallet: ${e.message}"); return@launch }
-            _ui.value = _ui.value.copy(ready = true, receive = chains[0][vault.nextReceive])
+            catch (e: Exception) { show { it.copy(loading = false, problem = "Cannot read the keys of this wallet: ${e.message}") }; return@launch }
+            show { it.copy(ready = true, receive = chains[0][vault.nextReceive]) }
             while (isActive) { refresh(); delay(15_000) }
         }
     }
 
-    fun close() { loop?.cancel(); loop = null; own.clear(); chains[0].clear(); chains[1].clear(); coins = emptyList(); _ui.value = Ui() }
+    fun close() { loop?.cancel() }
 
     fun refreshSoon() { scope.launch { refresh() } }
 
@@ -107,18 +151,18 @@ object WalletModel {
             val waiting = activity.filter { it.confirmations == 0 }.map { it.tx }.toSet()
             if (sent.any { it !in waiting }) vault.sent = sent.filter { it in waiting }.toSet()
             val f = j.getJSONObject("fees")
-            _ui.value = _ui.value.copy(
+            show { it.copy(
                 loading = false, problem = null, height = height, reward = j.getLong("reward"),
-                available = coins.filter { spendable(it) }.sumOf { it.value },
-                pending = coins.filter { it.height < 0 && !spendable(it) && !it.maturing }.sumOf { it.value },
-                maturing = coins.filter { it.maturing }.sumOf { it.value },
+                available = coins.filter { c -> spendable(c) }.sumOf { c -> c.value },
+                pending = coins.filter { c -> c.height < 0 && !spendable(c) && !c.maturing }.sumOf { c -> c.value },
+                maturing = coins.filter { c -> c.maturing }.sumOf { c -> c.value },
                 fees = Triple(maxOf(1.0, f.getDouble("slow")), maxOf(1.0, f.getDouble("normal")), maxOf(1.0, f.getDouble("fast"))),
                 receive = chains[0][vault.nextReceive], activity = activity,
-            )
+            ) }
         } catch (e: WalletException) {
-            _ui.value = _ui.value.copy(loading = false, problem = e.message)
+            show { it.copy(loading = false, problem = e.message) }
         } catch (e: Exception) {
-            _ui.value = _ui.value.copy(loading = false, problem = "The Bitgem server gave an answer this app cannot read.")
+            show { it.copy(loading = false, problem = "The Bitgem server gave an answer this app cannot read.") }
         }
     }
 
@@ -143,7 +187,7 @@ object WalletModel {
 
     /** What the activity list says about a payment, as on the PC. */
     fun state(a: Activity): String {
-        val need = Finality.blocks(a.value, _ui.value.reward, vault.finalTimes)
+        val need = Finality.blocks(a.value, ui.reward, vault.finalTimes)
         return when {
             a.maturing -> "Ready in ${maxOf(1, 101 - a.confirmations)} blocks"
             a.confirmations == 0 -> "Waiting for a block"
@@ -202,6 +246,24 @@ object WalletModel {
     /** The address for bonds and their reward, the first one, as StakeOwner on the PC. */
     fun stakeAddress(): String = chains[0][0]
 
+    /** The ids of the validators that this wallet can have: the SHA256 of their keys, last byte first as the node writes it. */
+    private val validatorIds by lazy {
+        val entropy = vault.entropy()
+        try {
+            KeyTree(entropy).use { keys -> (0 until VALIDATORS).map { n -> val s = keys.validatorSeed(0, n); try { sha256(Mldsa.publicKey(s)!!).reversedArray().hex() } finally { s.wipe() } } }
+        } finally { entropy.wipe() }
+    }
+
+    fun locked(): Long {
+        val list = Server(vault.server).validators()
+        val gem = (0 until list.length()).map { list.getJSONObject(it) }.filter { it.getString("id") in validatorIds }.sumOf { it.getDouble("bond").toLong() }
+        val (tx, sent, at) = vault.bond?.split(' ') ?: return gem
+        if (gem > 0) { vault.bond = null; return gem }
+        // A bond that was just sent is not in the list before its block, and the server may see it a little later.
+        val waits = System.currentTimeMillis() - at.toLong() < 3_600_000 || ui.activity.any { it.tx == tx && it.confirmations == 0 }
+        return if (waits) sent.toLong() else 0
+    }
+
     /**
      * Makes this wallet a validator that signs on the PC behind [link]: the PC's node writes the scripts, this phone checks
      * where the GEM go, signs and sends. False when the bond was there already and the PC only got its keys again.
@@ -212,7 +274,7 @@ object WalletModel {
         val entropy = vault.entropy()
         try {
             KeyTree(entropy).use { keys ->
-                for (n in 0 until 4) {
+                for (n in 0 until VALIDATORS) {
                     val sign = keys.validatorSeed(0, n); val pay = keys.validatorSeed(1, n)
                     try {
                         val made = link.ask(JSONObject().put("sign", sign.hex()).put("pay", pay.hex()))
@@ -226,7 +288,8 @@ object WalletModel {
                         val outputs = mutableListOf(TxOutput(o.bond, hash, lock), TxOutput(0, hash, record))
                         if (named != null) outputs.add(TxOutput(0, hash, named))
                         outputs.add(TxOutput(BondOrder.FEES, sha256(Mldsa.publicKey(pay)!!)))
-                        send(planBond(owner, outputs), "Stake: bond of a validator")
+                        val tx = send(planBond(owner, outputs), "Stake: bond of a validator")
+                        vault.bond = "$tx ${o.gem} ${System.currentTimeMillis()}"
                         try { link.ask(JSONObject().put("sent", 1)) }
                         catch (e: WalletException) { throw WalletException("The GEM are locked for your address, but the PC did not get the key. Scan its code again.") }
                         return true
@@ -240,7 +303,7 @@ object WalletModel {
     /** The network takes a bond only with a coin of the validator address in the same payment; without one a little GEM goes there first. */
     private fun planBond(owner: String, outputs: List<TxOutput>): Payment {
         refresh()
-        val rate = _ui.value.fees.second
+        val rate = ui.fees.second
         val value = outputs.sumOf { it.value }
         fun first() = coins.filter { spendable(it) && it.address == owner }.maxByOrNull { it.value }
         if (coins.filter { spendable(it) }.sumOf { it.value } < value + Amount.COIN / 10) throw WalletException("Not enough GEM. A validator needs ${Amount.format(value + Amount.COIN / 10)} GEM with the fees.")
@@ -262,7 +325,4 @@ object WalletModel {
         }
         throw WalletException("This wallet has too little GEM, or in too many small coins. Send yourself the GEM in one payment first.")
     }
-
-    /** New words for a new wallet: 24 words, 256 bits. */
-    fun newEntropy(): ByteArray = ByteArray(32).also { SecureRandom().nextBytes(it) }
 }
