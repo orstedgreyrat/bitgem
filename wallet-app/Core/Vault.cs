@@ -33,6 +33,8 @@ public sealed class WalletInfo
     public uint NextReceive { get; set; }
     public uint NextChange { get; set; }
     public Dictionary<string, string> Notes { get; set; } = [];
+    /// <summary>The Bitgem addresses that have or had coins, or that the person made, each with a name. In the order in which they came.</summary>
+    public List<AccountInfo> Accounts { get; set; } = [];
     /// <summary>Coins that the person switched on or off for the Home page.</summary>
     public Dictionary<string, bool> Shown { get; set; } = [];
     /// <summary>Tokens that the person added.</summary>
@@ -46,6 +48,8 @@ public sealed class WalletInfo
     /// <summary>Token contracts on Bitgem that this wallet shows.</summary>
     public List<GemToken> GemTokens { get; set; } = [];
     public BtcInfo Btc { get; set; } = new();
+    /// <summary>The address of the vault (gem2z...), so that its slow keys are made once. The recovery words give it again.</summary>
+    public string VaultAddress { get; set; } = "";
     /// <summary>The block of those balances, by network.</summary>
     public Dictionary<string, long> SeenBlock { get; set; } = [];
     /// <summary>0: what is written here about other networks is from their test networks, which the first versions used. 1: from the real ones.</summary>
@@ -56,6 +60,15 @@ public sealed class WalletInfo
         if (Networks >= 1) return;
         (Networks, Btc, Evm, Seen, SeenBlock, Tokens) = (1, new(), [], [], [], []);
     }
+}
+
+/// <summary>An address of a wallet that the person sees as an account.</summary>
+public sealed class AccountInfo
+{
+    public string Address { get; set; } = "";
+    public string Name { get; set; } = "";
+    /// <summary>Made or named by the person: shown without coins too.</summary>
+    public bool Kept { get; set; }
 }
 
 public sealed record TokenInfo(string Net, string Contract, string Name, string Symbol, int Decimals);
@@ -295,6 +308,7 @@ public sealed class Vault : IDisposable
             {
                 (w.NextReceive, w.NextChange) = (Math.Max(w.NextReceive, o.NextReceive), Math.Max(w.NextChange, o.NextChange));
                 foreach (var (id, note) in o.Notes) w.Notes.TryAdd(id, note);
+                foreach (var a in o.Accounts) if (w.Accounts.All(m => m.Address != a.Address)) w.Accounts.Add(a);
             }
     }
 

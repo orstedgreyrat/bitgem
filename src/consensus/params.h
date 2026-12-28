@@ -132,6 +132,9 @@ struct Params {
     int64_t nFinalityStartTickets{1000};
     /** First height with bonds that can be redeemed at any time (docs/FINALITY.md section 12). */
     int nOpenBondHeight{0};
+    /** First height with vault addresses (gem2z..., witness v5): spending one needs an ML-DSA-44 and an SLH-DSA-SHA2-128s
+     *  signature. Before it, anyone could take the coins of such an output, so nodes do not relay payments to one. */
+    int nVaultHeight{std::numeric_limits<int>::max()};
     /** The growing block size limit (bitgem/consensus/blocksize.h): blocks per period, first and highest limit in bytes. */
     int nBlockSizePeriod{25920};
     uint64_t nBlockSizeStart{2'000'000};

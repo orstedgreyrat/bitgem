@@ -13,6 +13,7 @@ The main network started on 24 December 2026. Bitgem is new, and nobody outside 
 The node is made from Bitcoin Core 32.2. The first commit here holds that version, the next ones what Bitgem changes.
 
 - Signatures with ML-DSA-44 (`src/mldsa-native`), which is made to resist quantum computers
+- Vault addresses (gem2z...) from block 1,500 on, which also need a signature with SLH-DSA-SHA2-128s (`src/openssl-slhdsa`)
 - Mining with RandomX (`src/randomx`)
 - At most 44 million GEM, and a block about every 5 minutes
 - Validators, who lock GEM and make blocks final (`src/bitgem/finality`)
@@ -47,4 +48,4 @@ With the .NET 10 SDK, for example `dotnet build wallet-app/Miner -c Release` on 
 
 ## Licence
 
-MIT, see `COPYING`. The folders `src/randomx`, `src/evmone`, `src/intx` and `src/mldsa-native` have their own licence files.
+MIT, see `COPYING`. The folders `src/randomx`, `src/evmone`, `src/intx`, `src/mldsa-native` and `src/openssl-slhdsa` have their own licence files.

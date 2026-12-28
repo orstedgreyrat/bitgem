@@ -1377,7 +1377,7 @@ BOOST_AUTO_TEST_CASE(spends_witness_prog)
     for (int i{2}; i <= 16; ++i) {
         tx_create.vout[0].scriptPubKey = GetScriptForDestination(WitnessUnknown{i, program});
         // Bitgem: version 2 with 32 bytes is an ML-DSA key hash, version 3 the hash of an ML-DSA script.
-        BOOST_CHECK_EQUAL(Solver(tx_create.vout[0].scriptPubKey, sol_dummy), i == 2 ? TxoutType::WITNESS_V2_MLDSA : i == 3 ? TxoutType::WITNESS_V3_MLDSA_SCRIPT : TxoutType::WITNESS_UNKNOWN);
+        BOOST_CHECK_EQUAL(Solver(tx_create.vout[0].scriptPubKey, sol_dummy), i == 2 ? TxoutType::WITNESS_V2_MLDSA : i == 3 ? TxoutType::WITNESS_V3_MLDSA_SCRIPT : i == 5 ? TxoutType::WITNESS_V5_VAULT : i == 6 ? TxoutType::WITNESS_V6_VAULT_LOCK : TxoutType::WITNESS_UNKNOWN);
         tx_spend.vin[0].prevout.hash = tx_create.GetHash();
         AddCoins(coins, CTransaction{tx_create}, 0, false);
         BOOST_CHECK(::SpendsNonAnchorWitnessProg(CTransaction{tx_spend}, coins));

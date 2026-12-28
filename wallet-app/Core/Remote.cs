@@ -46,6 +46,8 @@ public sealed record EngineState
     public int PoolPort { get; init; }
     public int Members { get; init; }
     public bool OwnRuns { get; init; }
+    public int LimitNow { get; init; } = 100;
+    public double RestLeft { get; init; }
 
     public ValidatorState Validator { get; init; }
     public JsonElement? Info { get; init; }
@@ -126,6 +128,7 @@ public sealed partial class MiningService
         _seen = s;
         Data = s.Data;
         (_wanted, State, Speed, Connected, Height, Work, Reward, NetworkSpeed, Problem) = (s.Wanted, s.State, s.Speed, s.Connected, s.Height, s.Work, s.Reward, s.NetworkSpeed, s.Problem);
+        _net.Reached(Height);
         Board.Show([.. s.Offers.Select(o => (o.Offer, o.Name))], s.Reachable);
         ShowLog(lines, all);
     }
@@ -159,7 +162,7 @@ public sealed partial class MiningService
         return new()
         {
             State = State, Wanted = Wanted, Speed = Speed, Percent = Percent, Elapsed = Elapsed.TotalSeconds, Connected = Connected, Height = Height, Work = Work, Reward = Reward, NetworkSpeed = NetworkSpeed, Problem = Problem,
-            Nonce = sample?.Nonce, Result = sample?.Result, Data = Data, Pool = View, Offers = [.. Board.Open.Select(o => new NamedOffer(o.Offer, o.Name))], Reachable = Board.Reachable, PoolPort = PoolPortNow, Members = MembersNow, OwnRuns = OwnRuns,
+            Nonce = sample?.Nonce, Result = sample?.Result, Data = Data, Pool = View, Offers = [.. Board.Open.Select(o => new NamedOffer(o.Offer, o.Name))], Reachable = Board.Reachable, PoolPort = PoolPortNow, Members = MembersNow, OwnRuns = OwnRuns, LimitNow = LimitNow, RestLeft = RestLeft,
             Validator = v.State, Info = v.Info, Stake = v.Stake, StakeHeight = v.Height, StakeProblem = v.Problem, Known = v.Known, SentGem = v.SentGem, Adding = v.Adding, Rows = [.. v.Rows], KeyId = v.KeyId, KeyOwner = v.Keys?.Owner,
             Cores = Environment.ProcessorCount, Memory = memory, MemoryUsed = used, UpHours = hours,
         };
@@ -217,6 +220,7 @@ public sealed partial class ValidatorService
     internal void Show(EngineState s)
     {
         (State, Info, Stake, Height, Problem, Known, SentGem) = (s.Validator, s.Info, s.Stake, s.StakeHeight, s.StakeProblem, s.Known, s.SentGem);
+        net.Reached(Height);
         (_farId, _farOwner, _farAdding) = (s.KeyId, s.KeyOwner, s.Adding);
         lock (_sent) _rows = s.Rows;
     }
@@ -525,6 +529,9 @@ public sealed class EngineHost(MiningService mining, ValidatorService validator,
             case "stop": mining.Stop(); mining.GoOn(false); break;
             case "mode": mining.SetMode((MineMode)a[0].GetInt32()); break;
             case "threads": mining.SetThreads((MineMode)a[0].GetInt32(), Math.Clamp(a[1].GetInt32(), 1, Environment.ProcessorCount)); break;
+            case "cpu": mining.SetCpu(a[0].GetInt32()); break;
+            case "rests": mining.SetRests(a[0].GetBoolean(), a[1].GetInt32(), a[2].GetInt32()); break;
+            case "light": mining.SetLight(a[0].GetBoolean()); break;
             case "lock.open": await CheckAsync(Text(0)); session.Open = true; break;
             case "lock.allow": await CheckAsync(Text(0)); session.MayChange = DateTime.UtcNow.AddSeconds(30); break;
             case "lock.set":

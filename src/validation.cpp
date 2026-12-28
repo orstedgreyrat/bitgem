@@ -817,6 +817,11 @@ bool MemPoolAccept::PreChecks(ATMPArgs& args, Workspace& ws)
         return state.Invalid(TxValidationResult::TX_CONSENSUS, "bad-txns-quantum-unsafe-output", "an output is not quantum safe");
     }
 
+    // Before the vault rules begin, a vault output has no lock at all, so a payment to one is not passed on.
+    if (m_active_chainstate.m_chain.Height() + 1 < m_active_chainstate.m_chainman.GetConsensus().nVaultHeight && HasVaultOutput(tx)) {
+        return state.Invalid(TxValidationResult::TX_NOT_STANDARD, "vault-not-active", "vault addresses do not work on this network yet");
+    }
+
     // Rather not work on nonstandard transactions (unless -testnet/-regtest)
     std::string reason;
     if (m_pool.m_opts.require_standard && !IsStandardTx(tx, m_pool.m_opts.max_datacarrier_bytes, m_pool.m_opts.permit_bare_multisig, m_pool.m_opts.dust_relay_feerate, reason)) {
@@ -917,7 +922,7 @@ bool MemPoolAccept::PreChecks(ATMPArgs& args, Workspace& ws)
         const Coin& coin{m_view.AccessCoin(in.prevout)};
         int version;
         std::vector<unsigned char> program;
-        if (coin.nHeight == MEMPOOL_HEIGHT && coin.out.scriptPubKey.IsWitnessProgram(version, program) && version == 3) {
+        if (coin.nHeight == MEMPOOL_HEIGHT && coin.out.scriptPubKey.IsWitnessProgram(version, program) && (version == 3 || version == 6)) {
             return state.Invalid(TxValidationResult::TX_PREMATURE_SPEND, "bad-txns-stake-unconfirmed");
         }
     }
@@ -925,7 +930,7 @@ bool MemPoolAccept::PreChecks(ATMPArgs& args, Workspace& ws)
         const Coin& coin{m_view.AccessCoin(in.prevout)};
         int version;
         std::vector<unsigned char> program;
-        if (coin.nHeight == MEMPOOL_HEIGHT && coin.out.scriptPubKey.IsWitnessProgram(version, program) && version == 3) {
+        if (coin.nHeight == MEMPOOL_HEIGHT && coin.out.scriptPubKey.IsWitnessProgram(version, program) && (version == 3 || version == 6)) {
             return state.Invalid(TxValidationResult::TX_PREMATURE_SPEND, "bad-txns-bond-locked", "a locked output that is not in a block yet");
         }
     }
@@ -1999,13 +2004,16 @@ const gemfinal::Ledger* FinalityAfter(const CBlockIndex* pindex, const node::Blo
     gemfinal::Ledger ledger;
     ledger.SetStartTickets(params.nFinalityStartTickets);
     ledger.SetOpenBondHeight(params.nOpenBondHeight);
+    ledger.SetVaultHeight(params.nVaultHeight);
     for (const CBlockIndex* b = pindex; b && b->nHeight >= first; b = b->pprev) {
         if (auto it = g_finality.after.find(b->GetBlockHash()); it != g_finality.after.end()) {
             ledger = it->second.second;
+            ledger.SetVaultHeight(params.nVaultHeight);
             break;
         }
         if (auto it = g_finality.lists.find(b->GetBlockHash()); it != g_finality.lists.end()) {
             ledger = it->second.second;
+            ledger.SetVaultHeight(params.nVaultHeight);
             break;
         }
         path.push_back(b);
@@ -2031,11 +2039,11 @@ const gemfinal::Ledger* FinalityAfter(const CBlockIndex* pindex, const node::Blo
 }
 } // namespace
 
-std::optional<std::vector<std::pair<uint256, CAmount>>> StakePayoutsAfter(const CBlockIndex* prev, const node::BlockManager& blockman, const Consensus::Params& params)
+std::optional<std::vector<std::pair<gemfinal::Owner, CAmount>>> StakePayoutsAfter(const CBlockIndex* prev, const node::BlockManager& blockman, const Consensus::Params& params)
 {
     AssertLockHeld(::cs_main);
     const int height{prev->nHeight + 1};
-    if (height % gemfinal::PAYOUT_BLOCKS != 0 || height < std::max(params.nFinalityHeight, 1)) return std::vector<std::pair<uint256, CAmount>>{};
+    if (height % gemfinal::PAYOUT_BLOCKS != 0 || height < std::max(params.nFinalityHeight, 1)) return std::vector<std::pair<gemfinal::Owner, CAmount>>{};
     const gemfinal::Ledger* ledger{FinalityAfter(prev, blockman, params)};
     if (!ledger) return std::nullopt;
     return ledger->Payouts(height);
@@ -2641,6 +2649,9 @@ script_verify_flags GetBlockScriptFlags(const CBlockIndex& block_index, const Ch
         flags = it->second;
     }
 
+    // Bitgem: vaults
+    if (block_index.nHeight >= consensusparams.nVaultHeight) flags |= SCRIPT_VERIFY_VAULT;
+
     // Enforce the DERSIG (BIP66) rule
     if (DeploymentActiveAt(block_index, chainman, Consensus::DEPLOYMENT_DERSIG)) {
         flags |= SCRIPT_VERIFY_DERSIG;
@@ -2933,6 +2944,7 @@ bool Chainstate::ConnectBlock(const CBlock& block, BlockValidationState& state, 
         finality.emplace(*before);
         finality->SetStartTickets(params.GetConsensus().nFinalityStartTickets);
         finality->SetOpenBondHeight(params.GetConsensus().nOpenBondHeight);
+        finality->SetVaultHeight(params.GetConsensus().nVaultHeight);
         FinalityBegin(*finality, block, pindex, params.GetConsensus());
     }
     // Contracts (docs/CONTRACTS.md). The calls run only when the account state is that of the

@@ -16,6 +16,18 @@ public sealed record Network(string Chain, string Hrp, string Folder, bool Pract
     public int BlockSeconds => 300;
     public int Maturity => 100;
 
+    /// <summary>The first block with vault addresses (gem2z...), as nVaultHeight in src/kernel/chainparams.cpp.</summary>
+    public int VaultHeight => Chain switch { "main" => 1500, "test" => 400, _ => PracticeVaultHeight };
+    /// <summary>For tests of the practice network: what its node got with -vaultheight.</summary>
+    public static int PracticeVaultHeight { get; set; }
+
+    /// <summary>Whether vault addresses work on this network now. Before their first block anyone could take coins sent to one,
+    /// so the app neither shows nor pays them until a node has said that the chain is there.</summary>
+    public bool Vaults => _heights.GetValueOrDefault(Chain) >= VaultHeight;
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, int> _heights = [];
+    /// <summary>Called with the height of the chain whenever a node says it.</summary>
+    public void Reached(int height) => _heights.AddOrUpdate(Chain, height, (_, old) => Math.Max(old, height));
+
     /// <summary>Whether the main network has its first block. scripts/launch-genesis.js sets it to true on launch day, together
     /// with the block in src/kernel/chainparams.cpp and the phone apps. From then on every app starts on the main network.</summary>
     public static readonly bool Launched = true;
@@ -40,7 +52,8 @@ public static class Donation
     public static string AddressOn(Network net) => Bech32m.Encode(net.Hrp, Bech32m.Decode(Given, Network.Main));
 }
 
-/// <summary>Bitgem addresses: witness version 2, 32 bytes, bech32m (BIP 350).</summary>
+/// <summary>Bitgem addresses: witness version 2, 32 bytes, bech32m (BIP 350). A vault (gem2z...) is witness version 5: bech32m with
+/// the prefix gem2 and the symbol z, written without the 1 that follows a prefix, see src/key_io.cpp.</summary>
 public static class Bech32m
 {
     private const string Chars = "qpzry9x8gf2tvdw0s3jn54khce6mua7l";
@@ -62,6 +75,19 @@ public static class Bech32m
     private static IEnumerable<int> Expand(string hrp) => hrp.Select(c => c >> 5).Append(0).Concat(hrp.Select(c => c & 31));
 
     public static string Encode(string hrp, ReadOnlySpan<byte> hash32) => EncodeSegwit(hrp, 2, hash32);
+    public static string EncodeVault(string hrp, ReadOnlySpan<byte> hash32) => EncodeSegwit(hrp + "2", 2, hash32).Remove(hrp.Length + 1, 1);
+    public static bool IsVault(string address, Network net) => address.Trim().StartsWith(net.Hrp + "2", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>The key hash of an address of either kind.</summary>
+    public static (byte[] Hash, bool Vault) Read(string address, Network net)
+    {
+        if (!IsVault(address, net)) return (Decode(address, net), false);
+        var a = address.Trim();
+        var (version, hash) = DecodeSegwit(a.Insert(net.Hrp.Length + 1, "1"), net.Hrp + "2");
+        if (version != 2 || hash.Length != 32) throw new WalletException("This kind of address is not supported.");
+        if (!net.Vaults) throw new WalletException(net.VaultHeight == int.MaxValue ? "Vault addresses do not work on this network yet." : $"Vault addresses work from block {net.VaultHeight.ToString("N0", System.Globalization.CultureInfo.InvariantCulture)} on.");
+        return (hash, true);
+    }
 
     /// <summary>Any witness version. Version 0 has the older check of BIP 173.</summary>
     public static string EncodeSegwit(string hrp, int version, ReadOnlySpan<byte> program)
@@ -86,6 +112,7 @@ public static class Bech32m
         if (a.Length == 0) throw new WalletException("Enter an address.");
         if (a != a.ToLowerInvariant() && a != a.ToUpperInvariant()) throw new WalletException("The address mixes capital and small letters.");
         a = a.ToLowerInvariant();
+        if (IsVault(a, net)) { Read(a, net); throw new WalletException($"A vault address cannot be used here. Use one that starts with {net.Hrp}1z."); }
         int sep = a.LastIndexOf('1');
         if (sep < 1 || sep + 7 > a.Length) throw new WalletException($"This is not a Bitgem address. It starts with {net.Hrp}1z.");
         var hrp = a[..sep];

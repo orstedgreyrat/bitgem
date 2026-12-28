@@ -20,6 +20,7 @@ void SetupChainParamsBaseOptions(ArgsManager& argsman)
     argsman.AddArg("-finalityheight=<n>", "First height with final blocks by validators on regtest (default: never)", ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY, OptionsCategory::DEBUG_TEST);
     argsman.AddArg("-balancelistinterval=<n>", "Blocks between balance lists on regtest (default: 8640)", ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY, OptionsCategory::DEBUG_TEST);
     argsman.AddArg("-keepblocks=<n>", "Blocks a node keeps behind the tip on regtest (default: 105120)", ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY, OptionsCategory::DEBUG_TEST);
+    argsman.AddArg("-vaultheight=<n>", "First height with vault addresses (gemrt2z...) on regtest (default: 0)", ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY, OptionsCategory::DEBUG_TEST);
     argsman.AddArg("-fastheight=<n>", "First height with the faster rules of the test network on regtest (default: never)", ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY, OptionsCategory::DEBUG_TEST);
     argsman.AddArg("-finalitystarttickets=<n>", "Tickets needed before checkpoints can be final on regtest (default: 1000)", ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY, OptionsCategory::DEBUG_TEST);
     argsman.AddArg("-testlegacyoutputs", "Allow outputs that are not quantum safe on regtest, for tests inherited from Bitcoin Core. Other networks never allow them. (default: 0)", ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY, OptionsCategory::DEBUG_TEST);

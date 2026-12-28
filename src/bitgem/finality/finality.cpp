@@ -51,13 +51,13 @@ std::vector<unsigned char> BondMessage(const uint256& owner, int commission_bp, 
     return m;
 }
 
-std::vector<unsigned char> OpenBondMessage(const uint256& owner, const uint256& payee, int commission_bp, uint8_t period, bool renew)
+std::vector<unsigned char> OpenBondMessage(const Owner& owner, const Owner& payee, int commission_bp, uint8_t period, bool renew)
 {
     auto m = Tagged("Bitgem open bond");
-    m.insert(m.end(), owner.begin(), owner.end());
-    m.insert(m.end(), payee.begin(), payee.end());
+    m.insert(m.end(), owner.key.begin(), owner.key.end());
+    m.insert(m.end(), payee.key.begin(), payee.key.end());
     Put32(m, static_cast<uint32_t>(commission_bp));
-    m.push_back(period);
+    m.push_back(PeriodByte(period, owner, payee));
     m.push_back(renew ? 1 : 0);
     return m;
 }
@@ -165,11 +165,13 @@ bool Ledger::AddValidator(const Id& id, const uint256& owner, const Id& bond_out
     return true;
 }
 
-bool Ledger::AddOpenValidator(const Id& id, const uint256& owner, const uint256& payee, const Id& bond_output, CAmount bond, int commission_bp, int height, uint8_t period, bool renew)
+bool Ledger::AddOpenValidator(const Id& id, const Owner& owner, const Owner& payee, const Id& bond_output, CAmount bond, int commission_bp, int height, uint8_t period, bool renew)
 {
     if (height < m_open_bond_height || period >= BOND_BLOCKS.size()) return false;
-    if (!AddValidator(id, owner, bond_output, bond, commission_bp, height, height + BOND_BLOCKS[period])) return false;
+    if ((owner.vault || payee.vault) && height < m_vault_height) return false;
+    if (!AddValidator(id, owner.key, bond_output, bond, commission_bp, height, height + BOND_BLOCKS[period])) return false;
     Validator& v = m_validators.at(id);
+    v.owner = owner;
     v.payee = payee;
     v.open = true;
     v.period = period;
@@ -193,7 +195,7 @@ bool Ledger::AddToBond(const Id& validator, const Id& output, CAmount bond, int 
     return true;
 }
 
-void Ledger::Mined(const std::set<uint256>& owners, int height)
+void Ledger::Mined(const std::set<Owner>& owners, int height)
 {
     for (auto& [id, v] : m_validators) if (v.open && !v.released && owners.contains(v.owner)) v.mined = height;
 }
@@ -235,8 +237,9 @@ void Ledger::Renew(int height)
     }
 }
 
-bool Ledger::AddTicket(const Id& id, const uint256& owner, CAmount amount, Lock lock, int height, int end, const Id& validator)
+bool Ledger::AddTicket(const Id& id, const Owner& owner, CAmount amount, Lock lock, int height, int end, const Id& validator)
 {
+    if (owner.vault && height < m_vault_height) return false;
     if (amount <= 0 || amount > MAX_MONEY || amount % TICKET_PRICE != 0) return false;
     const int lock_blocks = LOCK_BLOCKS[static_cast<size_t>(lock)];
     if (end < height + lock_blocks || end > height + lock_blocks + WAIT_BLOCKS) return false;
@@ -328,9 +331,9 @@ CAmount Ledger::Release(const Id& output, int height)
     return 0;
 }
 
-std::vector<std::pair<uint256, CAmount>> Ledger::Payouts(int height) const
+std::vector<std::pair<Owner, CAmount>> Ledger::Payouts(int height) const
 {
-    std::vector<std::pair<uint256, CAmount>> payouts;
+    std::vector<std::pair<Owner, CAmount>> payouts;
     if (height % PAYOUT_BLOCKS != 0 || height < m_open_bond_height) return payouts;
     for (const auto& [id, v] : m_validators) {
         if (v.open && !v.released && !v.removed && v.Payable() >= MIN_PAYOUT) payouts.emplace_back(v.payee, v.Payable());

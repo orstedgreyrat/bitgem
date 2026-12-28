@@ -223,7 +223,7 @@ static class PoolTests
             guest.Join(row.Offer, row.Title);
             guest.Start();
             Check("the guest is in the pool of the validator", await Until(() => guest.Pool is { Peers: 1 } p && p.Rules.Tag == own.Pool?.Rules.Tag, 15));
-            Check("it does not mix with the open pool", open.Pool!.Peers == 0 && open.Pool.TipId != own.Pool!.TipId);
+            Check($"it does not mix with the open pool: {open.Pool!.Peers} members there, shares {open.Pool.Height + 1} and {own.Pool!.Height + 1}", open.Pool.Peers == 0 && (open.Pool.TipId.Length == 0 || open.Pool.TipId != own.Pool.TipId));
             Check($"both see two members: {string.Join(" | ", PoolLook.Own(own))}", await Until(() => own.MembersNow == 2 && guest.MembersNow == 2, 15));
             Check("a pool block pays the guest", await Until(() => guest.BlocksOf(MineMode.Pool).Count > 0 && own.BlocksOf(MineMode.Validator).Any(b => b.Pool), 25));
             if (guest.BlocksOf(MineMode.Pool).FirstOrDefault() is { } block)
@@ -233,7 +233,26 @@ static class PoolTests
                 Check($"the validator got its 5%, straight from the block: {fee} of {vout.Sum(o => o.Value)}", fee == vout.Sum(o => o.Value) / 100 * 5);
             }
             Check($"the guest sees where it is: {PoolLook.Rows(guest).Single(r => r.On).Detail}", PoolLook.PoolHint(guest).Contains("Test validator"));
+            // A phone that is connected must not keep the pool from closing.
+            using var phone = new TcpClient();
+            await phone.ConnectAsync(IPAddress.Loopback, ports[0]);
+            var ask = new StreamWriter(phone.GetStream()) { AutoFlush = true, NewLine = "\n" };
+            await ask.WriteLineAsync(JsonSerializer.Serialize(new { t = "light", net = net.Hrp, address = NewAddress(net) }));
+            Check("a phone joins the pool of the validator", await Until(() => own.Pool!.Lights.Length == 1, 5));
+            // Several times: which side sees the end first is luck.
+            for (int i = 0; i < 8; i++)
+            {
+                own.SetPublic(false);
+                if (!await Until(() => own.Pool is null, 8)) break;
+                own.SetPublic(true);
+                if (!await Until(() => own.Pool is not null, 8)) break;
+                using var again = new TcpClient();
+                await again.ConnectAsync(IPAddress.Loopback, ports[0]);
+                await again.GetStream().WriteAsync((byte[])[.. JsonSerializer.SerializeToUtf8Bytes(new { t = "light", net = net.Hrp, address = NewAddress(net) }), (byte)'\n']);
+                if (!await Until(() => own.Pool!.Lights.Length == 1, 5)) break;
+            }
             own.SetPublic(false);
+            Check("private again and again: the pool closes and the validator mines on", await Until(() => own.Pool is null && own.State == MiningState.Mining, 12));
             Check("private again: it leaves the list", await Until(() => own.Pool is null && guest.Board.Open.Count == 0, 12));
             Check($"and the guest is told: {PoolLook.Rows(guest).Single().Detail}", PoolLook.Rows(guest).Single().Detail.Contains("Not open"));
         }
@@ -241,6 +260,173 @@ static class PoolTests
         {
             foreach (var m in miners.AsEnumerable().Reverse()) { try { await m.CloseAsync(); } catch (Exception) { } m.Dispose(); }
             foreach (var n in nodes) { try { if (n.Own) await n.StopAsync(); } catch (Exception) { } n.Dispose(); }
+        }
+        Directory.Delete(root, true);
+    }
+
+    /// <summary>
+    /// For the phone app: a validator with its own pool and a member of the open pool, on ports that the phone reaches with adb reverse.
+    /// The phone starts with the member of the open pool only. Ends when a block paid the phone, or after some minutes.
+    /// </summary>
+    public static int ForPhone(string bin, string root, string phone, int port) { ForPhoneAsync(bin, root, phone, port).GetAwaiter().GetResult(); Console.WriteLine($"FAILED IN TOTAL (Phone): {_failed}"); return _failed; }
+
+    private static async Task ForPhoneAsync(string bin, string root, string phone, int port)
+    {
+        if (Directory.Exists(root)) throw new Exception($"The test folder still exists: {root}");
+        var net = Network.Local;
+        var key = NewKey(net);
+        var node = new Node(Path.Combine(bin, "bitgemd" + Exe), Path.Combine(root, "node"), net);
+        var miners = new List<MiningService>();
+        try
+        {
+            for (int i = 0; i < 2; i++)
+            {
+                var m = new MiningService(node, net, Path.Combine(bin, "bitgem-miner" + Exe), Path.Combine(root, $"m{i}", "miner.json"), () => false, () => false, practiceWork: 2500)
+                { PoolRules = new PoolRules(ShareSeconds: 1, Window: 60, StartSpeed: 60), LightEngine = true, PoolBind = IPAddress.Loopback, PoolPort = port + i, Names = id => Task.FromResult<string?>(id == key.Id ? "Test validator" : null) };
+                m.SetAddress(NewAddress(net));
+                m.SetMode(i == 1 ? MineMode.Together : MineMode.Validator);
+                m.SetThreads(m.Mode, 1);
+                m.Data.PoolPeers = i == 1 ? [] : [$"127.0.0.1:{port + 1}"];
+                if (i == 0) { m.OwnPool = () => key; m.SetPoolFee(5); }
+                miners.Add(m);
+                m.Begin();
+                m.Start();
+                if (i == 0) await Until(() => node.Own, 15);
+            }
+            var (own, open) = (miners[0], miners[1]);
+            await Until(() => own.State == MiningState.Mining && open.Pool is not null, 20);
+            own.SetPublic(true);
+            Check("the pool of the validator is open", await Until(() => own.Pool is not null && open.Board.Open.Count == 1, 20));
+            Console.WriteLine("READY " + key.Id);
+            Check("the phone mines in the pool of the validator", await Until(() => own.Pool!.Lights.Any(l => l.Address == phone), 240));
+            Check("its shares count there", await Until(() => own.Pool!.PartOf(phone) > 0, 90));
+            Check("and not in the open pool any more", open.Pool!.Lights.Length == 0);
+            var script = "5220" + Convert.ToHexStringLower(Bech32m.Decode(phone, net));
+            bool paid = false;
+            var seen = new HashSet<string>();
+            for (int s = 0; s < 150 && !paid; s++)
+            {
+                foreach (var b in own.BlocksOf(MineMode.Validator).Where(b => b.Pool && seen.Add(b.Hash)))
+                    paid |= (await node.CallAsync("getblock", b.Hash, 2)).GetProperty("tx")[0].GetProperty("vout").EnumerateArray().Any(o => o.GetProperty("scriptPubKey").GetProperty("hex").GetString() == script && o.GetProperty("value").GetDecimal() > 0);
+                await Task.Delay(1000);
+            }
+            Check("a block of the pool pays the phone", paid);
+            own.SetPublic(false);
+            Check("private again: the phone leaves", await Until(() => own.Pool is null, 12));
+            await Task.Delay(25_000);
+        }
+        finally
+        {
+            foreach (var m in miners.AsEnumerable().Reverse()) { try { await m.CloseAsync(); } catch (Exception) { } m.Dispose(); }
+            try { if (node.Own) await node.StopAsync(); } catch (Exception) { }
+            node.Dispose();
+        }
+        Directory.Delete(root, true);
+    }
+
+    /// <summary>What a full pool costs: 2,160 shares of 2,000 addresses, then many phones and members on one computer.</summary>
+    public static int Many(string bin, string root, int phones, int members) { ManyAsync(bin, root, phones, members).GetAwaiter().GetResult(); Console.WriteLine($"FAILED IN TOTAL (Many): {_failed}"); return _failed; }
+
+    private static async Task ManyAsync(string bin, string root, int phones, int members)
+    {
+        if (Directory.Exists(root)) throw new Exception($"The test folder still exists: {root}");
+        var net = Network.Local;
+        var full = new ShareChain(net, new PoolRules(Tag: new string('a', 32), Fee: 2, FeeTo: NewAddress(net)));
+        var people = Enumerable.Range(0, 2000).Select(_ => NewAddress(net)).ToArray();
+        var from = (uint)DateTimeOffset.UtcNow.ToUnixTimeSeconds() - 30000;
+        for (int i = 0; i < 2200; i++)
+        {
+            var s = Make(full, net, people[i * 7 % 2000], from + (uint)i * 10);
+            // Now and then two shares on the same one: the second becomes an uncle.
+            var twin = i % 9 == 0 ? Make(full, net, people[i * 11 % 2000], from + (uint)i * 10 + 1) : null;
+            full.Add(s, 0);
+            if (twin is not null) full.Add(twin, 0);
+        }
+        var tip = full.Tip!;
+        // The same sums again, slowly and without anything remembered.
+        List<(string, BigInteger)> Slowly(ShareInfo info)
+        {
+            var w = new Dictionary<string, BigInteger>();
+            void Add(string a, BigInteger v) => w[a] = w.GetValueOrDefault(a) + v;
+            var list = new List<ShareInfo> { info };
+            for (var n = tip; n is not null && list.Count < full.Rules.Window; n = n.Parent) list.Add(n.Info);
+            foreach (var i in list)
+            {
+                Add(i.Address, ShareNode.Work(i.Target));
+                foreach (var u in i.Uncles.Select(full.Get)) { var v = ShareNode.Work(u!.Info.Target); Add(u.Info.Address, v * 4 / 5); Add(i.Address, v - v * 4 / 5); }
+            }
+            return [.. w.OrderByDescending(x => x.Value).ThenBy(x => x.Key, StringComparer.Ordinal).Take(full.Rules.MaxOutputs).Select(x => (x.Key, x.Value))];
+        }
+        var infos = people.Take(phones).Select(a => new ShareInfo(tip.Share.Id, full.UncleChoice(tip), a, tip.Height + 1, full.NextTarget(tip))).ToList();
+        Check($"the parts are right for everybody: {full.Chain(2160).Sum(n => n.Info.Uncles.Length)} uncles, {tip.Height + 1} shares", infos.Take(40).All(i => full.Weights(tip, i).SequenceEqual(Slowly(i))));
+        var clock = Stopwatch.StartNew();
+        var template = JsonSerializer.Deserialize<JsonElement>($$"""{"height":5,"coinbasevalue":7253257371,"transactions":[],"previousblockhash":"{{new string('1', 64)}}","stateroot":"{{new string('2', 64)}}","version":536870912,"curtime":1,"bits":"207fffff","target":"7fffff0000000000000000000000000000000000000000000000000000000000"}""");
+        var empty = BlockRest.From(template);
+        int outputs = 0;
+        foreach (var i in infos) { var pay = full.Payments(tip, i, 7253257371); outputs = pay.Count; BlockDraft.From(template, _ => pay, 1, empty); }
+        Check($"new work for {phones} phones in the fullest pool, {outputs:N0} outputs a block: {clock.Elapsed.TotalSeconds:0.0} s", clock.Elapsed.TotalSeconds < 5);
+
+        var key = NewKey(net);
+        int port = FreePort();
+        using var node = new Node(Path.Combine(bin, "bitgemd" + Exe), Path.Combine(root, "node"), net);
+        using var own = new MiningService(node, net, Path.Combine(bin, "bitgem-miner" + Exe), Path.Combine(root, "m", "miner.json"), () => false, () => false, practiceWork: 1_000_000)
+        { PoolRules = new PoolRules(ShareSeconds: 10, Window: 2160, StartSpeed: 40), LightEngine = true, PoolBind = IPAddress.Loopback, PoolPort = port, Names = _ => Task.FromResult<string?>("Test"), OwnPool = () => key };
+        var clients = new List<TcpClient>();
+        try
+        {
+            own.SetAddress(NewAddress(net));
+            own.SetMode(MineMode.Validator);
+            own.SetThreads(MineMode.Validator, 1);
+            own.SetPublic(true);
+            own.Begin();
+            own.Start();
+            Check("the pool is open", await Until(() => own.Pool is not null && own.State == MiningState.Mining, 30));
+            var at = new System.Collections.Concurrent.ConcurrentDictionary<long, System.Collections.Concurrent.ConcurrentBag<double>>();
+            int refused = 0, closed = 0;
+            var time = Stopwatch.StartNew();
+            async Task Join(object hello, bool phone)
+            {
+                var c = new TcpClient();
+                lock (clients) clients.Add(c);
+                await c.ConnectAsync(IPAddress.Loopback, port);
+                var r = new StreamReader(c.GetStream());
+                await r.ReadLineAsync();
+                await c.GetStream().WriteAsync((byte[])[.. JsonSerializer.SerializeToUtf8Bytes(hello), (byte)'\n']);
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        while (await r.ReadLineAsync() is { } line)
+                        {
+                            using var m = JsonDocument.Parse(line);
+                            if (m.RootElement.GetProperty("t").GetString() is "refused") Interlocked.Increment(ref refused);
+                            else if (phone && m.RootElement.GetProperty("t").GetString() is "work") at.GetOrAdd(m.RootElement.GetProperty("share").GetInt64(), _ => []).Add(time.Elapsed.TotalSeconds);
+                        }
+                        Interlocked.Increment(ref closed);
+                    }
+                    catch (Exception e) when (e is IOException or ObjectDisposedException) { }
+                });
+            }
+            for (int i = 0; i < members; i += 20) await Task.WhenAll(Enumerable.Range(i, Math.Min(20, members - i)).Select(n => Join(new { t = "hello", v = 1, net = $"{net.Hrp}/{own.Pool!.Rules.Tag}", tip = "", port = 0, me = $"m{n}" }, false)));
+            for (int i = 0; i < phones; i += 50) await Task.WhenAll(people.Skip(i).Take(Math.Min(50, phones - i)).Select(a => Join(new { t = "light", net = net.Hrp, address = a }, true)));
+            Check($"{phones} phones and {members} members are in: {own.Pool!.Lights.Length} and {own.Pool.Peers}, {refused} refused, {closed} closed", await Until(() => own.Pool!.Lights.Length == phones && own.Pool.Peers == members, 30) && refused + closed == 0);
+            await Join(new { t = "light", net = net.Hrp, address = people[^1] }, false);
+            Check("beyond the limit a phone is refused", phones + members < 2000 || await Until(() => refused == 1, 5));
+            var cpu = Process.GetCurrentProcess().TotalProcessorTime;
+            at.Clear();
+            await Task.Delay(25_000);
+            var used = (Process.GetCurrentProcess().TotalProcessorTime - cpu).TotalSeconds / 25;
+            var rounds = at.OrderBy(x => x.Key).Skip(1).Where(x => x.Value.Count >= phones).Select(x => x.Value.Order().Take(phones).ToList()).Select(l => l[^1] - l[0]).ToList();
+            Check($"every phone gets the work of a new share within {(rounds.Count == 0 ? -1 : rounds.Max()):0.00} s; memory {Process.GetCurrentProcess().WorkingSet64 >> 20} MB; the work of one processor: {used:P0} (with the phones of this test); {rounds.Count} new shares", rounds.Count > 0 && rounds.Max() < 1);
+            Check("and the validator mines on", own.State == MiningState.Mining && own.Pool!.Lights.Length == phones);
+            own.SetPublic(false);
+            Check("the pool closes with everybody in it", await Until(() => own.Pool is null && own.State == MiningState.Mining, 15));
+        }
+        finally
+        {
+            foreach (var c in clients) c.Dispose();
+            try { await own.CloseAsync(); } catch (Exception) { }
+            try { if (node.Own) await node.StopAsync(); } catch (Exception) { }
         }
         Directory.Delete(root, true);
     }

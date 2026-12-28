@@ -356,6 +356,114 @@ BOOST_AUTO_TEST_CASE(open_bonds)
     BOOST_CHECK(paid <= REWARD + 500 * COIN && paid >= REWARD + 500 * COIN - 2);
 }
 
+BOOST_AUTO_TEST_CASE(vaults_own_stake)
+{
+    const Key v = MakeKey(5);
+    const uint256 hash = Num(0x55);
+    const Owner vault{hash, true}, daily{hash};
+    auto paid = [&](const Owner& o) { return std::vector<CTxOut>{{COIN, CScript() << (o.vault ? OP_5 : OP_2) << std::vector<unsigned char>(hash.begin(), hash.end())}}; };
+    BOOST_CHECK(LockOutput(9, vault) != LockOutput(9, daily));
+    BOOST_CHECK(LockOutput(9, vault) != LockOutput(10, vault));
+    BOOST_CHECK(LockOutput(9, vault)[0] == OP_6 && LockOutput(9, daily)[0] == OP_3);
+    BOOST_CHECK(!(vault == daily));
+
+    // The kind of the owner is in the record, and the validator's key signs it with the rest.
+    auto bond = [&](const Owner& owner, const Owner& payee, const Owner& locked, const Owner& signed_for, const Owner& signed_payee) {
+        CMutableTransaction t;
+        t.vin.emplace_back(COutPoint{Txid::FromUint256(v.id), 0});
+        t.vout.emplace_back(MIN_BOND, LockOutput(0, locked));
+        t.vout.emplace_back(0, RecordOutput(OpenBondRecord(0, 500, 2, true, owner, payee, v.pub, Sign(v, OpenBondMessage(signed_for, signed_payee, 500, 2, true)))));
+        return CTransaction{t};
+    };
+    const CTransaction good{bond(vault, vault, vault, vault, vault)};
+    auto fresh = [] { Ledger l; l.SetOpenBondHeight(0); l.SetVaultHeight(10); l.SetStartTickets(0); return l; };
+    auto made = [&](const CTransaction& t, const Owner& payer, int height = 10) { Ledger l{fresh()}; ApplyTx(l, t, paid(payer), height); return l.Validators().size() == 1; };
+    BOOST_CHECK(made(good, vault));
+    BOOST_CHECK(!made(good, vault, 9));  // before vaults
+    BOOST_CHECK(!made(good, daily));     // the key of a gem1z address with the same hash gives nothing
+    BOOST_CHECK(!made(bond(vault, vault, daily, vault, vault), vault));
+    BOOST_CHECK(!made(bond(daily, vault, vault, daily, vault), daily));
+    BOOST_CHECK(!made(bond(vault, vault, vault, daily, vault), vault));
+    BOOST_CHECK(!made(bond(vault, daily, vault, vault, vault), vault));
+    BOOST_CHECK(made(bond(vault, daily, vault, vault, daily), vault));
+    BOOST_CHECK(made(bond(daily, vault, daily, daily, vault), daily));
+    BOOST_CHECK(!made(bond(daily, vault, daily, daily, vault), daily, 9));
+    BOOST_CHECK(made(bond(daily, daily, daily, daily, daily), daily, 9));
+
+    Ledger l{fresh()};
+    ApplyTx(l, good, paid(vault), 10);
+    BOOST_CHECK(l.GetValidator(v.id)->owner == vault && l.GetValidator(v.id)->payee == vault);
+    BOOST_CHECK_EQUAL(l.GetValidator(v.id)->period, 2);
+    BOOST_CHECK_EQUAL(Ledger::BondWeight(*l.GetValidator(v.id)), 4000);
+    // Mining counts when it pays the vault, not a gem1z address with the same hash.
+    auto mine = [&](const Owner& o, int height) { CBlock b; CMutableTransaction c; c.vout = paid(o); b.vtx.push_back(MakeTransactionRef(c)); BeginBlock(l, b, height, [](int) { return BLOCK_A; }, 0, MINED); };
+    mine(daily, 11);
+    BOOST_CHECK_EQUAL(l.GetValidator(v.id)->mined, 0);
+    mine(vault, 12 * 25);
+    BOOST_CHECK_EQUAL(l.GetValidator(v.id)->mined, 300);
+
+    // Tickets.
+    auto ticket = [&](const Owner& owner, const Owner& locked, uint32_t n) { CMutableTransaction t; t.vin.emplace_back(COutPoint{Txid::FromUint256(v.id), 5 + n}); t.vout.emplace_back(5 * TICKET_PRICE, LockOutput(20 + LOCK_BLOCKS[3], locked)); t.vout.emplace_back(0, RecordOutput(TicketRecord(0, Lock::MONTHS_6, v.id, 20 + LOCK_BLOCKS[3], owner))); return CTransaction{t}; };
+    const CTransaction t0{ticket(vault, vault, 0)};
+    const Id tid{OutputId(COutPoint{t0.GetHash(), 0})};
+    Ledger early{fresh()};
+    ApplyTx(early, t0, {}, 9);
+    BOOST_CHECK(early.Tickets().empty());
+    ApplyTx(l, ticket(vault, daily, 1), {}, 20);
+    ApplyTx(l, ticket(daily, vault, 2), {}, 20);
+    BOOST_CHECK(l.Tickets().empty());
+    ApplyTx(l, t0, {}, 20);
+    BOOST_REQUIRE(l.GetTicket(tid));
+    BOOST_CHECK(l.GetTicket(tid)->owner == vault && l.GetTicket(tid)->lock == Lock::MONTHS_6);
+    // Only the vault moves it.
+    CMutableTransaction move;
+    move.vout.emplace_back(0, RecordOutput(DelegateRecord(COutPoint{t0.GetHash(), 0}, Id{})));
+    ApplyTx(l, CTransaction{move}, paid(daily), 21);
+    BOOST_CHECK(l.GetTicket(tid)->validator == v.id);
+
+    // The saved ledger keeps the kinds. Without a vault it is written as before: the byte of the lock time only.
+    DataStream copy;
+    copy << l;
+    Ledger read;
+    copy >> read;
+    BOOST_CHECK(read.GetValidator(v.id)->owner == vault && read.GetValidator(v.id)->payee == vault && read.GetValidator(v.id)->period == 2);
+    BOOST_CHECK(read.GetTicket(tid)->owner == vault && read.GetTicket(tid)->lock == Lock::MONTHS_6);
+    DataStream again, first;
+    again << read;
+    first << l;
+    BOOST_CHECK(again.str() == first.str());
+    Ticket plain;
+    plain.owner = daily;
+    plain.lock = Lock::MONTHS_3;
+    DataStream one, two;
+    one << plain;
+    plain.owner = vault;
+    two << plain;
+    BOOST_CHECK_EQUAL(one.size(), two.size());
+    BOOST_CHECK_EQUAL(static_cast<int>(one.str()[72]), 2);
+    BOOST_CHECK_EQUAL(static_cast<unsigned char>(two.str()[72]), 0x82);
+
+    // The reward of every day goes to the vault, and only the vault redeems.
+    l.Prepare(300);
+    BOOST_CHECK(l.AddSeal(300, BLOCK_A, v.pub, Seal(v, 300, BLOCK_A)) == Ledger::SealResult::ACCEPTED);
+    BOOST_REQUIRE(l.Finalize(300, BLOCK_A, REWARD, COIN));
+    for (int day = 2; day < 9; ++day) l.PayOut(day * PAYOUT_BLOCKS);
+    const auto payouts{l.Payouts(9 * PAYOUT_BLOCKS)};
+    BOOST_REQUIRE_EQUAL(payouts.size(), 1U);
+    BOOST_CHECK(payouts[0].first == vault);
+    std::vector<gemevm::Withdrawal> out;
+    gemevm::AddPayouts(out, payouts);
+    BOOST_CHECK(gemevm::BuildSettlement(9 * PAYOUT_BLOCKS, out)->vout[0].scriptPubKey == paid(vault)[0].scriptPubKey);
+    CMutableTransaction redeem;
+    redeem.vout.emplace_back(0, RecordOutput(BondOrderRecord(v.id, BondOrder::REDEEM)));
+    ApplyTx(l, CTransaction{redeem}, paid(daily), 3000);
+    BOOST_CHECK_EQUAL(l.GetValidator(v.id)->exit, 0);
+    ApplyTx(l, CTransaction{redeem}, paid(vault), 3000);
+    BOOST_CHECK_EQUAL(l.GetValidator(v.id)->exit, 3000);
+    const Id bond_output{OutputId(COutPoint{good.GetHash(), 0})};
+    BOOST_CHECK(!l.MaySpend(bond_output, 3000 + RELEASE_BLOCKS - 1) && l.MaySpend(bond_output, 3000 + RELEASE_BLOCKS));
+}
+
 BOOST_AUTO_TEST_CASE(a_bond_can_grow)
 {
     const Key v = MakeKey(5), other = MakeKey(6), owner_key = MakeKey(7);

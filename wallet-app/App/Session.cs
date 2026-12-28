@@ -57,6 +57,21 @@ public sealed class Session(string folder)
     public OpenWallet? Current { get; private set; }
     /// <summary>The service for a network that is not Bitgem or Bitcoin.</summary>
     public IAccountService? For(CoinNetwork n) => _lines.FirstOrDefault(l => l.Service.Networks.Contains(n))?.Service;
+    /// <summary>The Bitgem account that pays on Send. Until the person chooses one, the one that can send most, but never the vault.</summary>
+    public Account? FromAccount => Current?.Accounts is not { Count: > 0 } all ? null : all.FirstOrDefault(a => a.Address == _from) ?? all.Where(a => !a.Vault).MaxBy(a => a.Available);
+    /// <summary>The Bitgem account that Receive shows. Until the person chooses one, the first.</summary>
+    public Account? OnAccount => Current?.Accounts is not { Count: > 0 } all ? null : all.FirstOrDefault(a => a.Address == _on) ?? all[0];
+    /// <summary>Send may take the coins of every account.</summary>
+    public bool AllAccounts { get; private set; }
+    private string? _from, _on, _stake;
+    /// <summary>The account that locks GEM on Stake. Until the person chooses one, the one with the most; null: all together.</summary>
+    public Account? StakeAccount => StakeAll || Current?.Accounts is not { Count: > 0 } all ? null : all.FirstOrDefault(a => a.Address == _stake) ?? all.Where(a => !a.Vault).MaxBy(a => a.Available);
+    public bool StakeAll { get; private set; }
+    public void StakeFrom(string? address) => (_stake, StakeAll) = (address, address is null);
+    /// <summary>Null: all accounts together.</summary>
+    public void PayFrom(string? address) => (_from, AllAccounts) = (address, address is null);
+    public void ReceiveOn(string address) => _on = address;
+    public string? OpenAccount { get; set; }
     /// <summary>The coin that Send, Receive and the coin page are about.</summary>
     public string CoinId { get; set; } = Asset.Gem.Id;
     public Asset Coin => EvmService.AssetsOf(Current!.Info) is var all ? all.FirstOrDefault(a => a.Id == CoinId) ?? all[0] : null!;
@@ -174,9 +189,10 @@ public sealed class Session(string folder)
         (Vault, Service, Evm, Btc, Current, _prices) = (null, null, null, null, null, null);
         _lines = [];
         CoinId = Asset.Gem.Id;
+        (_from, _on, _stake, AllAccounts, StakeAll) = (null, null, null, false, false);
     }
 
-    public void Select(OpenWallet w) { Current = w; Changed?.Invoke(); _ = RefreshCoinsAsync(); }
+    public void Select(OpenWallet w) { if (w != Current) (_from, _on, _stake, AllAccounts, StakeAll) = (null, null, null, false, false); Current = w; Changed?.Invoke(); _ = RefreshCoinsAsync(); }
 
     private void Start(OpenWallet w) { Btc!.Open(w); Select(w); }
 

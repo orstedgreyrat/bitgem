@@ -30,7 +30,8 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
-        foreach (var (p, where) in new[] { ("Home", NavTop), ("Send", NavTop), ("Receive", NavTop), ("Activity", NavTop), ("Contracts", NavTop), ("Stake", NavTop), ("Wallets", NavTop), ("Settings", NavBottom), ("Lock", NavBottom) })
+        var pages = new[] { ("Home", NavTop), ("Send", NavTop), ("Receive", NavTop), ("Activity", NavTop), ("Contracts", NavTop), ("Stake", NavTop), ("Wallets", NavTop), ("Settings", NavBottom), ("Lock", NavBottom) };
+        foreach (var (p, where) in pages)
         {
             var b = new Button { Style = (Style)FindResource("Nav") };
             Label(b, p, p, 12);
@@ -116,7 +117,8 @@ public partial class MainWindow : Window
             _ => throw new ArgumentException(page),
         };
         Side.Visibility = page == "Lock" ? Visibility.Collapsed : Visibility.Visible;
-        foreach (var (name, b) in _nav) b.Tag = name == page || name == "Wallets" && (page is "New" or "Restore") || name == "Settings" && (page is "Keys" or "Servers") || name == "Home" && (page is "Coin" or "Manage") || name == "Contracts" && page == "Call" ? "on" : null;
+        const string Coins = "Home";
+        foreach (var (name, b) in _nav) b.Tag = name == page || name == "Wallets" && (page is "New" or "Restore") || name == "Settings" && (page is "Keys" or "Servers") || name == Coins && (page is "Coin" or "Manage") || name == "Contracts" && page == "Call" ? "on" : null;
         Page.Content = p;
         Refresh();
     }
@@ -130,7 +132,7 @@ public partial class MainWindow : Window
             SwitchName.Text = w.Info.Name;
             SwitchBalance.Text = S.Balance(w);
         }
-        foreach (var p in new[] { "Home", "Send", "Receive", "Activity" }) _nav[p].IsEnabled = S.Current is not null;
+        foreach (var p in new[] { "Home", "Accounts", "Send", "Receive", "Activity" }) if (_nav.ContainsKey(p)) _nav[p].IsEnabled = S.Current is not null;
         _nav["Contracts"].Visibility = S.Current is { Info.HasGem: true } ? Visibility.Visible : Visibility.Collapsed;
         _nav["Stake"].Visibility = _nav["Contracts"].Visibility;
         StatusTitle.Text = S.StatusTitle;

@@ -33,4 +33,10 @@ inline bool HasOnlyQuantumSafeOutputs(const CTransaction& tx)
     return std::ranges::all_of(tx.vout, [](const CTxOut& out) { return IsQuantumSafeOutput(out.scriptPubKey); });
 }
 
+/** Whether a transaction pays to a vault (gem2z...), witness v5 with 32 bytes, or locks GEM for one, v6: see docs/VAULT.md. */
+inline bool HasVaultOutput(const CTransaction& tx)
+{
+    return std::ranges::any_of(tx.vout, [](const CTxOut& out) { return out.scriptPubKey.size() == 34 && (out.scriptPubKey[0] == OP_5 || out.scriptPubKey[0] == OP_6) && out.scriptPubKey[1] == 32; });
+}
+
 #endif // BITGEM_CONSENSUS_OUTPUTS_H

@@ -309,7 +309,7 @@ public static class PaymentDetails
                 plan = p;
                 newFee.Text = $"{Units.Format(p.Fee, 8)} GEM";
                 more.Text = $"+ {Units.Format(p.Fee - slow.Fee, 8)} GEM";
-                picker.SizeIs(Transaction.VirtualSize(p.Inputs.Count, p.Outputs.Count));
+                picker.SizeIs(Transaction.VirtualSize(p.Inputs, p.Outputs.Count));
             }
             catch (Exception e) when (e is WalletException or RpcException or System.Net.Http.HttpRequestException or System.IO.IOException) { if (mine == round) newFee.Text = e.Message; }
         }

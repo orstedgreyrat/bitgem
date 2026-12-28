@@ -17,21 +17,34 @@ public static class BondCheck
 
     private static WalletException Wrong => new("The node did not make what was asked for, so nothing was signed or sent. If it runs on a VPS, somebody else may control that server.");
 
-    /// <summary>The output of an open bond: only the owner's key can spend it.</summary>
-    public static byte[] LockOutput(byte[] owner)
+    /// <summary>The output of a ticket that is locked until block <paramref name="end"/>, or with 0 of an open bond: only the owner's key,
+    /// or both keys of a vault, can spend it.</summary>
+    public static byte[] LockOutput((byte[] Hash, bool Vault) owner, int end = 0)
     {
-        byte[] script = [0x00, 0xb1, 0x75, 0x76, 0xa8, 0x20, .. owner, 0x88, 0xac];
+        if (owner.Vault) return [0x56, 0x20, .. SHA256.HashData([.. BitConverter.GetBytes(end), .. owner.Hash])];
+        byte[] script = [.. Number(end), 0xb1, 0x75, 0x76, 0xa8, 0x20, .. owner.Hash, 0x88, 0xac];
         return [0x53, 0x20, .. SHA256.HashData(script)];
     }
 
-    public static void Lock(byte[] script, byte[] owner) { if (!script.AsSpan().SequenceEqual(LockOutput(owner))) throw Wrong; }
+    /// <summary>A number as a script writes it.</summary>
+    private static byte[] Number(int n)
+    {
+        if (n == 0) return [0x00];
+        if (n is > 0 and <= 16) return [(byte)(0x50 + n)];
+        var b = new List<byte>();
+        for (var v = n; v > 0; v >>= 8) b.Add((byte)v);
+        if (b[^1] >= 0x80) b.Add(0);
+        return [(byte)b.Count, .. b];
+    }
+
+    public static void Lock(byte[] script, (byte[] Hash, bool Vault) owner, int end = 0) { if (!script.AsSpan().SequenceEqual(LockOutput(owner, end))) throw Wrong; }
 
     /// <summary>The record of a new bond in output 0. The signature after it is checked by the network; without a good one there is no bond, and the GEM stay the owner's.</summary>
-    public static void Bond(byte[] script, ValidatorRequest r, byte[] owner, byte[] reward, byte[] key)
+    public static void Bond(byte[] script, ValidatorRequest r, (byte[] Hash, bool Vault) owner, (byte[] Hash, bool Vault) reward, byte[] key)
     {
         int commission = r.Commission * 100, period = Array.IndexOf(Days, r.Days);
         if (period < 0) throw Wrong;
-        Same(script, [OpenBond, 0, (byte)commission, (byte)(commission >> 8), (byte)period, (byte)(r.Renew ? 1 : 0), .. owner, .. reward, .. key], Mldsa.SignatureSize);
+        Same(script, [OpenBond, 0, (byte)commission, (byte)(commission >> 8), (byte)(period | (owner.Vault ? 0x80 : 0) | (reward.Vault ? 0x40 : 0)), (byte)(r.Renew ? 1 : 0), .. owner.Hash, .. reward.Hash, .. key], Mldsa.SignatureSize);
     }
 
     public static void NameOf(byte[] script, string name, byte[] key)

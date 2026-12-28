@@ -2,14 +2,16 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or https://opensource.org/license/mit/.
 
-// A small C interface for the wallet app, built as bitgem-keys.dll: ML-DSA-44 for Bitgem,
+// A small C interface for the wallet app, built as bitgem-keys.dll: ML-DSA-44 for Bitgem, SLH-DSA-SHA2-128s for its vaults,
 // secp256k1 with Keccak-256 for Ethereum type networks and Tron, and Ed25519 for Solana.
 // All sizes are fixed; see mldsa.h. Every function with a result returns 1 for success.
 
 #include <bitgem/crypto/ed25519.h>
 #include <bitgem/crypto/mldsa.h>
+#include <bitgem/crypto/slhdsa.h>
 #include <crypto/common.h>
 #include <crypto/ripemd160.h>
+#include <crypto/sha256.h>
 #include <crypto/sha3.h>
 
 #include <secp256k1.h>
@@ -58,6 +60,35 @@ BITGEM_EXPORT int bitgem_verify(const unsigned char* signature, const unsigned c
 {
     using namespace mldsa44;
     return Verify({signature, SIGNATURE_SIZE}, {hash32, 32}, {public_key, PUBLIC_KEY_SIZE});
+}
+
+// The second signature of a vault (gem2z...): SLH-DSA-SHA2-128s, sizes in slhdsa.h. It is millions of SHA-256, so the
+// instructions that the processor has for it are looked for first.
+static void FastHash() { [[maybe_unused]] static const auto how{SHA256AutoDetect()}; }
+
+BITGEM_EXPORT int bitgem_slh_keypair(const unsigned char* seed48, unsigned char* public32, unsigned char* secret64)
+{
+    using namespace slhdsa;
+    FastHash();
+    return KeyPairFromSeed(std::span<const unsigned char, SEED_SIZE>{seed48, SEED_SIZE},
+                           std::span<unsigned char, PUBLIC_KEY_SIZE>{public32, PUBLIC_KEY_SIZE},
+                           std::span<unsigned char, SECRET_KEY_SIZE>{secret64, SECRET_KEY_SIZE});
+}
+
+BITGEM_EXPORT int bitgem_slh_sign(unsigned char* signature7856, const unsigned char* hash32, const unsigned char* secret64, const unsigned char* random16)
+{
+    using namespace slhdsa;
+    FastHash();
+    return Sign(std::span<unsigned char, SIGNATURE_SIZE>{signature7856, SIGNATURE_SIZE},
+                std::span<const unsigned char>{hash32, 32},
+                std::span<const unsigned char, SECRET_KEY_SIZE>{secret64, SECRET_KEY_SIZE},
+                std::span<const unsigned char, RANDOM_SIZE>{random16, RANDOM_SIZE});
+}
+
+BITGEM_EXPORT int bitgem_slh_verify(const unsigned char* signature7856, const unsigned char* hash32, const unsigned char* public32)
+{
+    using namespace slhdsa;
+    return Verify({signature7856, SIGNATURE_SIZE}, {hash32, 32}, {public32, PUBLIC_KEY_SIZE});
 }
 
 // Ethereum type networks: secp256k1 keys (the library that Bitcoin Core uses) and the

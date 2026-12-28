@@ -155,7 +155,7 @@ public sealed class ContractService(Node node, Vault vault, Network net)
         }
 
         var coins = (await node.CallAsync("listunspent", w.Info.Id, default, 1)).EnumerateArray()
-            .Where(c => c.GetProperty("safe").GetBoolean() && w.Own.ContainsKey(c.GetProperty("address").GetString()!))
+            .Where(c => c.GetProperty("safe").GetBoolean() && c.GetProperty("address").GetString()! is var at && w.Own.ContainsKey(at) && !w.IsVault(at))
             .Select(c => (Address: c.GetProperty("address").GetString()!, Input: new TxInput(c.GetProperty("txid").GetString()!, c.GetProperty("vout").GetUInt32(), Amount.FromGem(c.GetProperty("amount").GetDecimal()), Bech32m.Decode(c.GetProperty("address").GetString()!, net))))
             .OrderByDescending(c => c.Input.Value).ToList();
         var first = coins.FirstOrDefault(c => c.Address == keyAddress);

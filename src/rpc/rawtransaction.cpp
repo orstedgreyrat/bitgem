@@ -537,6 +537,8 @@ static RPCMethod decodescript()
         case TxoutType::WITNESS_V1_TAPROOT:
         case TxoutType::WITNESS_V2_MLDSA:
         case TxoutType::WITNESS_V3_MLDSA_SCRIPT:
+        case TxoutType::WITNESS_V5_VAULT:
+        case TxoutType::WITNESS_V6_VAULT_LOCK:
         case TxoutType::ANCHOR:
             // Should not be wrapped
             return false;
@@ -582,6 +584,8 @@ static RPCMethod decodescript()
             case TxoutType::WITNESS_V1_TAPROOT:
             case TxoutType::WITNESS_V2_MLDSA:
             case TxoutType::WITNESS_V3_MLDSA_SCRIPT:
+            case TxoutType::WITNESS_V5_VAULT:
+            case TxoutType::WITNESS_V6_VAULT_LOCK:
             case TxoutType::ANCHOR:
                 // Should not be wrapped
                 return false;

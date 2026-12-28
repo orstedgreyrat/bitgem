@@ -114,7 +114,7 @@ CAmount FinalityRewardAtTip(const CTransaction& tx) EXCLUSIVE_LOCKS_REQUIRED(::c
 /** Whether the next block may spend these inputs: no bond that is not redeemed, or not long enough ago. */
 bool BondsMayBeSpentAtTip(const CTransaction& tx) EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
 /** The validators' rewards that the block after `prev` pays in its settlement. Nothing when the ledger cannot be read. */
-std::optional<std::vector<std::pair<uint256, CAmount>>> StakePayoutsAfter(const CBlockIndex* prev, const node::BlockManager& blockman, const Consensus::Params& params) EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
+std::optional<std::vector<std::pair<gemfinal::Owner, CAmount>>> StakePayoutsAfter(const CBlockIndex* prev, const node::BlockManager& blockman, const Consensus::Params& params) EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
 /** A copy of the finality ledger at the tip, for RPC. */
 std::optional<gemfinal::Ledger> FinalityLedgerAtTip() EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
 class Chainstate;

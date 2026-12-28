@@ -165,6 +165,7 @@ public:
         int fast_height{std::numeric_limits<int>::max()};
         int balance_list_interval{8640};
         int keep_blocks{105120};
+        int vault_height{0};
         bool fastprune{false};
         bool enforce_bip94{false};
     };

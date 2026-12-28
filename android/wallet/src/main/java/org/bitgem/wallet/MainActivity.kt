@@ -97,6 +97,7 @@ class MainActivity : ComponentActivity() {
         // Only for tests of debug builds on an emulator: another network and server, and a code without the camera.
         if (BuildConfigShots.allow(this) && android.os.Build.HARDWARE == "ranchu") {
             if (intent.getStringExtra("net") == "regtest") Vault.NET = Network.Local
+            Network.practiceVaultHeight = intent.getIntExtra("vaults", 0)
             intent.getStringExtra("server")?.let { Vault(this, Vault.FIRST).server = it }
             testCode = intent.getStringExtra("link")
         }
@@ -310,6 +311,24 @@ private fun HomeScreen(vault: Vault, send: () -> Unit, receive: () -> Unit, scan
             Column(Modifier.weight(1f).padding(start = 12.dp)) { Text("Bitgem", fontWeight = FontWeight.Medium, style = small); Text("GEM", color = Mute, style = small) }
             Text(if (ui.loading) "…" else Amount.short(ui.available + ui.pending), fontWeight = FontWeight.Medium, style = small)
         }
+        if (ui.vaultAvailable + ui.vaultPending > 0) Row(Modifier.fillMaxWidth().height(64.dp), verticalAlignment = Alignment.CenterVertically) {
+            Image(painterResource(R.drawable.gem_logo), null, Modifier.size(36.dp))
+            Column(Modifier.weight(1f).padding(start = 12.dp)) { Text("Vault", fontWeight = FontWeight.Medium, style = small); Text(brief(ui.vault), color = Mute, style = small) }
+            Text(Amount.short(ui.vaultAvailable + ui.vaultPending), fontWeight = FontWeight.Medium, style = small)
+        }
+    }
+}
+
+/** The everyday addresses or the vault. */
+@Composable
+private fun Which(vault: Boolean, choose: (Boolean) -> Unit) = Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    listOf(false to "Everyday", true to "Vault").forEach { (v, name) ->
+        val on = v == vault
+        Column(Modifier.weight(1f).clip(RoundedCornerShape(8.dp)).background(if (on) Soft else Card).border(if (on) 2.dp else 1.dp, if (on) Brand else Line, RoundedCornerShape(8.dp)).clickable { choose(v) }.padding(vertical = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(name, style = small)
+            Text("${Vault.NET.hrp}${if (v) 2 else 1}z…", color = Mute, style = small)
+        }
     }
 }
 
@@ -361,10 +380,12 @@ private fun SendScreen(back: () -> Unit) {
     val unlock = rememberUnlock()
     val scope = rememberCoroutineScope()
     val rate = rateOf(ui, speed)
+    var fromVault by remember { mutableStateOf(false) }
+    val has = if (fromVault) ui.vaultAvailable else ui.available
     // Planned again whenever something changes, so the fee and total shown are those that will be signed.
-    val plan: Result<Payment>? = remember(to, amount, all, rate, ui.available) {
+    val plan: Result<Payment>? = remember(to, amount, all, rate, has, fromVault) {
         if (to.isBlank() || (!all && amount.isBlank())) null
-        else runCatching { WalletModel.plan(to, if (all) null else Amount.parse(amount), rate) }
+        else runCatching { WalletModel.plan(to, if (all) null else Amount.parse(amount), rate, fromVault) }
     }
     BackHandler(review != null && !sent) { review = null }
     val p = review
@@ -381,6 +402,7 @@ private fun SendScreen(back: () -> Unit) {
                 Text("To", color = Mute, style = small)
                 Text(p.address, style = small, fontFamily = FontFamily.Monospace)
                 Spacer(Modifier.height(10.dp))
+                if (ui.vaultAvailable > 0) Kv("From", if (fromVault) "Vault" else "Everyday")
                 Kv("Amount", "${Amount.format(p.value)} GEM")
                 Kv("Fee", "${"%,d".format(p.fee)} ors")
                 Kv("Total", "${Amount.format(p.total)} GEM", bold = true)
@@ -401,7 +423,11 @@ private fun SendScreen(back: () -> Unit) {
         }
         else -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp)) {
             Header("Send GEM", back = back)
-            Label("To", top = 0.dp)
+            if (ui.vaultAvailable + ui.vaultPending > 0) {
+                Label("From", top = 0.dp)
+                Which(fromVault) { fromVault = it; all = false }
+            }
+            Label("To", top = if (ui.vaultAvailable + ui.vaultPending > 0) 14.dp else 0.dp)
             Field(to, { to = it.trim() }, placeholder = "${Vault.NET.hrp}1z…")
             Label("Amount")
             Row(Modifier.fillMaxWidth().border(BorderStroke(1.dp, Line), RoundedCornerShape(8.dp)).background(Card, RoundedCornerShape(8.dp)).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -411,7 +437,8 @@ private fun SendScreen(back: () -> Unit) {
                 Text("GEM", color = Mute, style = small, modifier = Modifier.padding(horizontal = 8.dp))
                 Text("Max", color = Brand, fontWeight = FontWeight.Medium, style = small, modifier = Modifier.clickable { all = true }.padding(vertical = 12.dp, horizontal = 4.dp))
             }
-            Text("Available ${Amount.short(ui.available)} GEM", color = Mute, style = small, modifier = Modifier.padding(top = 4.dp))
+            Text("Available ${Amount.short(has)} GEM", color = Mute, style = small, modifier = Modifier.padding(top = 4.dp))
+            if (fromVault) Text("A payment from the vault has two signatures. Its fee is about three times as high, and signing takes a few seconds.", color = Mute, style = small, modifier = Modifier.padding(top = 4.dp))
             Label("Fee")
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Speed.entries.forEach { s ->
@@ -441,10 +468,12 @@ private fun SendScreen(back: () -> Unit) {
 private fun ReceiveScreen(back: () -> Unit) {
     val ui by WalletModel.ui.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    var copied by remember { mutableStateOf(false) }
-    val address = ui.receive
+    var vault by remember { mutableStateOf(false) }
+    val address = if (vault) ui.vault else ui.receive
+    var copied by remember(address) { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp)) {
         Header("Receive GEM", back = back)
+        if (ui.vault.isNotEmpty()) { Which(vault) { vault = it }; Spacer(Modifier.height(12.dp)) }
         Column(Modifier.fillMaxWidth().border(1.dp, Line, RoundedCornerShape(14.dp)).background(Card, RoundedCornerShape(14.dp)).padding(vertical = 20.dp, horizontal = 16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             if (address.isNotEmpty()) Qr(address, Modifier.size(240.dp))
             Text(address.chunked((address.length + 1) / 2).joinToString("\n"), fontFamily = FontFamily.Monospace, fontSize = 14.sp, lineHeight = 22.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 16.dp))
@@ -460,6 +489,7 @@ private fun ReceiveScreen(back: () -> Unit) {
         Box(Modifier.padding(top = 16.dp).fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(WarnBack).padding(12.dp)) {
             Text("Send only GEM to this address. Other coins sent here are lost.", color = WarnInk, style = small)
         }
+        if (vault) Text("For GEM that you keep for a long time. Taking them out needs two kinds of quantum-resistant signatures, so they stay safe if one kind is ever broken. Your recovery words open it too. For mining and contracts use the everyday address.", color = Mute, style = small, modifier = Modifier.padding(top = 12.dp))
         Spacer(Modifier.height(16.dp))
     }
 }
@@ -499,7 +529,7 @@ private fun ActivityScreen(vault: Vault) {
                 Image(painterResource(R.drawable.gem_logo), null, Modifier.size(34.dp))
                 Column(Modifier.weight(1f).padding(start = 12.dp)) {
                     Text(when (a.kind) { Kind.Mined -> "Mining reward"; Kind.Received -> "Received"; Kind.Sent -> "Sent" }, fontWeight = FontWeight.Medium, style = small)
-                    val place = when (a.kind) { Kind.Mined -> "Block ${"%,d".format(a.height)}"; Kind.Sent -> "To ${brief(a.address)}"; Kind.Received -> "At ${brief(a.address)}" }
+                    val place = when (a.kind) { Kind.Mined -> "Block ${"%,d".format(a.height)}"; Kind.Sent -> if (a.address == ui.vault) "To your vault" else "To ${brief(a.address)}"; Kind.Received -> "At ${brief(a.address)}" }
                     Text(vault.note(a.tx).ifEmpty { place }, color = Mute, style = small, maxLines = 1)
                 }
                 Column(horizontalAlignment = Alignment.End) {

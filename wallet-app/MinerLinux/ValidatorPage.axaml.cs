@@ -206,7 +206,7 @@ public partial class ValidatorPage : UserControl
         {
             App.Mining.SetRedeem(a, phone);
             // Mining for the same address shows the network that this validator mines.
-            if (App.Mining.Data.Address.Length == 0) { App.Mining.SetAddress(a); Host.ShowAddress(); }
+            if (App.Mining.Data.Address.Length == 0 && !Bech32m.IsVault(a, App.Net)) { App.Mining.SetAddress(a); Host.ShowAddress(); }
             return Task.CompletedTask;
         }, "Connect");
     }
@@ -251,7 +251,7 @@ public partial class ValidatorPage : UserControl
         await Try(async () =>
         {
             await Popup.BondAsync(new(address, ChosenDays, ChosenFee, RenewChoice.IsChecked == true, name, DateTime.UtcNow, App.Mining.Data.Reward, ChosenGem));
-            if (App.Mining.Data.Address.Length == 0) { App.Mining.SetAddress(address); Host.ShowAddress(); }
+            if (App.Mining.Data.Address.Length == 0 && !Bech32m.IsVault(address, App.Net)) { App.Mining.SetAddress(address); Host.ShowAddress(); }
         }, "Lock GEM");
     }
 
@@ -263,7 +263,7 @@ public partial class ValidatorPage : UserControl
     {
         using var link = await LinkAsync(new(address, ChosenDays, ChosenFee, RenewChoice.IsChecked == true, name, DateTime.UtcNow, App.Mining.Data.Reward, ChosenGem));
         if (link is null || !await Host.ShowQrAsync(link, "Continue on your phone", "Press Scan in Bitgem Wallet on your phone again. It shows what you chose here, and you confirm the GEM there." + Firewall)) return;
-        await Try(() => { if (App.Mining.Data.Address.Length == 0) { App.Mining.SetAddress(address); Host.ShowAddress(); } return Task.CompletedTask; }, "Continue on your phone");
+        await Try(() => { if (App.Mining.Data.Address.Length == 0 && !Bech32m.IsVault(address, App.Net)) { App.Mining.SetAddress(address); Host.ShowAddress(); } return Task.CompletedTask; }, "Continue on your phone");
     }
 
     private static async Task<PhoneLink?> LinkAsync(ValidatorRequest? bond)

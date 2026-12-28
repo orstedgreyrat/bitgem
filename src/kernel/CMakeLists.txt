@@ -50,6 +50,7 @@ add_library(bitcoinkernel
   ../randomenv.cpp
   ../script/interpreter.cpp
   ../bitgem/crypto/mldsa.cpp
+  ../bitgem/crypto/slhdsa.cpp
   ../bitgem/consensus/balances.cpp
   ../bitgem/consensus/blocksize.cpp
   ../bitgem/evm/store.cpp
@@ -112,6 +113,7 @@ target_link_libraries(bitcoinkernel
     secp256k1_objs
     randomx
     mldsa_native
+    openssl_slhdsa
     bitgem_evm
     $<$<PLATFORM_ID:Windows>:bcrypt>
     $<TARGET_NAME_IF_EXISTS:USDT::headers>

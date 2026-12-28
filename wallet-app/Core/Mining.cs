@@ -16,7 +16,9 @@ namespace Bitgem.Wallet;
 public sealed class BlockDraft
 {
     public required byte[] Header { get; init; }
-    public required byte[] Transactions { get; init; }
+    /// <summary>The number of transactions and the coinbase; the others are in <see cref="Rest"/>.</summary>
+    public required byte[] First { get; init; }
+    public required BlockRest Rest { get; init; }
     public required BigInteger Target { get; init; }
     public required string Previous { get; init; }
     public required int Height { get; init; }
@@ -25,24 +27,28 @@ public sealed class BlockDraft
     /// <summary>The part of the reward that goes to the validator of this computer, to show that it mines.</summary>
     public long Proof { get; set; }
     public required byte[] Coinbase { get; init; }
-    public required List<byte[]> Branch { get; init; }
+    public List<byte[]> Branch => Rest.Branch;
     /// <summary>For mining together: what the share chain needs to know of this block.</summary>
     public ShareInfo? Info { get; set; }
 
     public static byte[] PayTo(byte[] keyHash) => [0x52, 32, .. keyHash];
+    /// <summary>The output script of an address, of a vault too: the bond of a validator may belong to one, and mining has to pay it now and then.</summary>
+    public static byte[] PayTo(string address, Network net) => Bech32m.Read(address, net) is var to && to.Vault ? [0x55, 32, .. to.Hash] : PayTo(to.Hash);
 
     /// <summary>Made from the answer of getblocktemplate. It pays everything to one address and carries no mark of this program.</summary>
     public static BlockDraft From(JsonElement t, byte[] keyHash) => From(t, r => [(r, PayTo(keyHash))]);
 
     /// <summary>With the outputs that <paramref name="pay"/> makes of the reward, and a time of its own when it is given.</summary>
-    public static BlockDraft From(JsonElement t, Func<long, List<(long Value, byte[] Script)>> pay, uint? time = null)
+    public static BlockDraft From(JsonElement t, Func<long, List<(long Value, byte[] Script)>> pay, uint? time = null, BlockRest? rest = null, byte[]? random = null)
     {
         int height = t.GetProperty("height").GetInt32();
         long reward = t.GetProperty("coinbasevalue").GetInt64();
-        var random = RandomNumberGenerator.GetBytes(8);
+        random ??= RandomNumberGenerator.GetBytes(8);
         byte[] script = [.. ScriptNumber(height), (byte)random.Length, .. random];
         var paid = pay(reward);
-        byte[] outputs = [.. paid.SelectMany(o => (byte[])[.. Int64(o.Value), .. Size(o.Script.Length), .. o.Script])];
+        using var written = new MemoryStream();
+        foreach (var o in paid) { written.Write(Int64(o.Value)); written.Write(Size(o.Script.Length)); written.Write(o.Script); }
+        var outputs = written.ToArray();
         int count = paid.Count;
         // Once a month the block must commit to the balances before it (the node's bitgem/consensus/balances.h).
         if (t.TryGetProperty("balance_commitment", out var b)) { var s = Convert.FromHexString(b.GetString()!); outputs = [.. outputs, .. Int64(0), .. Size(s.Length), .. s]; count++; }
@@ -53,23 +59,17 @@ public sealed class BlockDraft
         byte[] coinbase = [2, 0, 0, 0, .. body, .. lockTime];
         byte[] full = witness ? [2, 0, 0, 0, 0, 1, .. body, 1, 32, .. new byte[32], .. lockTime] : coinbase;
 
-        var others = t.GetProperty("transactions").EnumerateArray().ToList();
-        List<byte[]> tree = [Twice(coinbase), .. others.Select(x => Reversed(x.GetProperty("txid").GetString()!))];
-        List<byte[]> branch = [];
-        while (tree.Count > 1) { branch.Add(tree[1]); tree = [.. tree.Chunk(2).Select(p => Twice([.. p[0], .. p[^1]]))]; }
-        using var all = new MemoryStream();
-        all.Write(Size(others.Count + 1));
-        all.Write(full);
-        foreach (var x in others) all.Write(Convert.FromHexString(x.GetProperty("data").GetString()!));
+        rest ??= BlockRest.From(t);
+        var root = rest.Branch.Aggregate(Twice(coinbase), (h, b) => Twice([.. h, .. b]));
 
         var previous = t.GetProperty("previousblockhash").GetString()!;
         return new BlockDraft
         {
             // The 112 bytes RandomX works on: the Bitcoin-style 80 bytes and the root of the account state.
-            Header = [.. Int32(t.GetProperty("version").GetInt32()), .. Reversed(previous), .. tree[0], .. Int32((int)(time ?? t.GetProperty("curtime").GetUInt32())), .. Reversed(t.GetProperty("bits").GetString()!), .. new byte[4], .. Reversed(t.GetProperty("stateroot").GetString()!)],
+            Header = [.. Int32(t.GetProperty("version").GetInt32()), .. Reversed(previous), .. root, .. Int32((int)(time ?? t.GetProperty("curtime").GetUInt32())), .. Reversed(t.GetProperty("bits").GetString()!), .. new byte[4], .. Reversed(t.GetProperty("stateroot").GetString()!)],
             Coinbase = coinbase,
-            Branch = branch,
-            Transactions = all.ToArray(),
+            First = [.. Size(rest.Count + 1), .. full],
+            Rest = rest,
             Target = Number(t.GetProperty("target").GetString()!),
             Previous = previous,
             Height = height,
@@ -83,7 +83,7 @@ public sealed class BlockDraft
     public (string Hex, string Hash) Finish(uint nonce, byte[] randomX)
     {
         var header = HeaderWith(nonce, randomX);
-        return (Convert.ToHexStringLower([.. header, .. Transactions]), Convert.ToHexStringLower([.. Twice(header).Reverse()]));
+        return (Convert.ToHexStringLower([.. header, .. First, .. Rest.Data]), Convert.ToHexStringLower([.. Twice(header).Reverse()]));
     }
 
     public static BigInteger Number(string hex) => BigInteger.Parse("0" + hex, NumberStyles.HexNumber, CultureInfo.InvariantCulture);
@@ -101,6 +101,23 @@ public sealed class BlockDraft
         for (; n > 0; n >>= 8) b.Add((byte)n);
         if (b[^1] >= 0x80) b.Add(0);
         return [(byte)b.Count, .. b];
+    }
+}
+
+/// <summary>The transactions of a block beside its coinbase, and the hashes that lead from the coinbase to the merkle root.
+/// They do not depend on the coinbase, so the work of many phones shares them.</summary>
+public sealed record BlockRest(int Count, byte[] Data, List<byte[]> Branch)
+{
+    public static BlockRest From(JsonElement t)
+    {
+        var others = t.GetProperty("transactions").EnumerateArray().ToList();
+        // The first place is for the coinbase: what is above it is not used.
+        List<byte[]> tree = [new byte[32], .. others.Select(x => BlockDraft.Reversed(x.GetProperty("txid").GetString()!))];
+        List<byte[]> branch = [];
+        while (tree.Count > 1) { branch.Add(tree[1]); tree = [.. tree.Chunk(2).Select(p => BlockDraft.Twice([.. p[0], .. p[^1]]))]; }
+        using var all = new MemoryStream();
+        foreach (var x in others) all.Write(Convert.FromHexString(x.GetProperty("data").GetString()!));
+        return new(others.Count, all.ToArray(), branch);
     }
 }
 
@@ -150,6 +167,8 @@ public sealed class MiningEngine : IDisposable
 
     private void Write(string line) { try { _process.StandardInput.WriteLine(line); _process.StandardInput.Flush(); } catch (Exception e) when (e is IOException or InvalidOperationException) { } }
     public void Threads(int n) => Write($"threads {n}");
+    /// <summary>How much of its time each thread works, in percent.</summary>
+    public void Limit(int percent) => Write($"limit {percent}");
     public void Job(string id, byte[] header, BigInteger target) => Write($"job {id} {Convert.ToHexStringLower(header)} {Convert.ToHexStringLower(target.ToByteArray(true, true)).PadLeft(64, '0')}");
     public void Pause() => Write("pause");
 
@@ -212,6 +231,17 @@ public sealed class MinerData
     /// <summary>Started from the validator page: alone, with the threads chosen there.</summary>
     public bool ForValidator { get; set; }
     public bool PauseOnBattery { get; set; } = true;
+    /// <summary>Mines with 256 MB of memory instead of 2.3 GB, several times slower: for a server with other work.</summary>
+    public bool Light { get; set; }
+    /// <summary>How much of its time each thread works, in percent; with <see cref="CpuRandom"/> it wanders between the two others.</summary>
+    public int CpuLimit { get; set; } = 100;
+    public bool CpuRandom { get; set; }
+    public int CpuFrom { get; set; } = 40;
+    public int CpuTo { get; set; } = 90;
+    /// <summary>Rests for RestFor minutes after every RestAfter minutes of mining.</summary>
+    public bool Rests { get; set; }
+    public int RestAfter { get; set; } = 50;
+    public int RestFor { get; set; } = 10;
     /// <summary>Mining in the open pool, instead of alone.</summary>
     public bool Together { get; set; }
     /// <summary>Mining in the pool of a validator, <see cref="Pool"/>.</summary>
@@ -235,7 +265,7 @@ public sealed class MinerData
     public bool GoOn { get; set; }
 }
 
-public enum MiningState { Off, Preparing, Mining, Battery, Waiting }
+public enum MiningState { Off, Preparing, Mining, Battery, Waiting, Resting }
 
 /// <summary>One line of the mining log. Good: a block was found or taken.</summary>
 public sealed record LogLine(DateTime At, string Text, bool Good);
@@ -254,12 +284,22 @@ public sealed partial class MiningService : IDisposable
     private readonly SemaphoreSlim _signal = new(0, 1);
     private readonly CancellationTokenSource _stop = new();
     private readonly Dictionary<string, BlockDraft> _drafts = [];
-    private readonly Dictionary<string, (BlockDraft Draft, PoolService.LightMember For)> _lightDrafts = [];
+    /// <summary>Work that a phone has. The block itself is made again when the phone finds a share: in a large pool it is long, and there are many phones.</summary>
+    private sealed record LightDraft(PoolService.LightMember For, double At, JsonElement Template, BlockRest Rest, ShareNode? Parent, ShareInfo Info, uint Time, byte[] Random)
+    {
+        public BlockDraft Make(PoolService pool) { var d = BlockDraft.From(Template, r => pool.Again(Parent, Info, r), Time, Rest, Random); d.Info = Info; return d; }
+    }
+    private readonly ConcurrentDictionary<string, LightDraft> _lightDrafts = [];
+    private readonly ConcurrentQueue<PoolService.LightMember> _lightNew = new();
+    private Task _lightWork = Task.CompletedTask;
+    private (string Share, string Block, double At) _lightFor;
+    private long _lightJob;
     private readonly ConcurrentQueue<(PoolService.LightMember For, string Job, uint Nonce, byte[] RandomX)> _lightFound = new();
     private readonly Queue<(double At, long Hashes)> _rates = [];
     private readonly Stopwatch _clock = Stopwatch.StartNew(), _mined = new();
     private readonly Lock _lock = new();
     private MiningEngine? _engine;
+    private bool _light;
     private Task _loop = Task.CompletedTask;
     private BlockDraft? _draft;
     private double _draftAt, _checkedAt = double.MinValue, _freeSince = -1;
@@ -312,8 +352,10 @@ public sealed partial class MiningService : IDisposable
         Data.ThreadsTogether = Math.Clamp(Data.ThreadsTogether > 0 ? Data.ThreadsTogether : Data.Threads, 1, Environment.ProcessorCount);
         Data.ThreadsValidator = Math.Clamp(Data.ThreadsValidator > 0 ? Data.ThreadsValidator : Data.Threads, 1, Environment.ProcessorCount);
         Data.PoolFee = Math.Clamp(Data.PoolFee, 0, PoolOffer.MaxFee);
+        (Data.CpuLimit, Data.CpuFrom, Data.CpuTo) = (Math.Clamp(Data.CpuLimit, 1, 100), Math.Clamp(Data.CpuFrom, 1, 100), Math.Clamp(Data.CpuTo, 1, 100));
+        (Data.RestAfter, Data.RestFor) = (Math.Clamp(Data.RestAfter, 1, MostRest), Math.Clamp(Data.RestFor, 1, MostRest));
         // The file may have been changed by hand, or come from another network.
-        if (Data.Pool is { } pool) try { Bech32m.Decode(pool.PayTo, net); if (pool.Fee is < 0 or > PoolOffer.MaxFee || pool.Validator.Length != 64) Data.Pool = null; } catch (WalletException) { Data.Pool = null; }
+        if (Data.Pool is { } pool) try { if (!Bech32m.IsVault(pool.PayTo, net)) Bech32m.Decode(pool.PayTo, net); if (pool.Fee is < 0 or > PoolOffer.MaxFee || pool.Validator.Length != 64) Data.Pool = null; } catch (WalletException) { Data.Pool = null; }
         Board = new(net, NameAsync);
         if (Data.Address.Length > 0) try { Bech32m.Decode(Data.Address, net); } catch (WalletException) { Data.Address = ""; }
     }
@@ -464,7 +506,7 @@ public sealed partial class MiningService : IDisposable
     public void SetRedeem(string address, bool phone = false)
     {
         address = address.Trim().ToLowerInvariant();
-        if (address.Length > 0) Bech32m.Decode(address, _net);
+        if (address.Length > 0) Bech32m.Read(address, _net);
         // Another wallet does not take over the reward address of the last one.
         if (address != Data.Redeem) Data.Reward = "";
         (Data.Redeem, Data.Phone) = (address, phone);
@@ -486,7 +528,7 @@ public sealed partial class MiningService : IDisposable
     public void SetReward(string address)
     {
         address = address.Trim().ToLowerInvariant();
-        if (address.Length > 0) Bech32m.Decode(address, _net);
+        if (address.Length > 0) Bech32m.Read(address, _net);
         Data.Reward = address;
         if (Tell("reward", address)) return;
         Save();
@@ -542,6 +584,17 @@ public sealed partial class MiningService : IDisposable
         Wake();
     }
 
+    /// <summary>Light mode on or off, see <see cref="MinerData.Light"/>.</summary>
+    public void SetLight(bool on)
+    {
+        if (Data.Light == on) return;
+        Data.Light = on;
+        if (Tell("light", on)) return;
+        Save();
+        if (_wanted) Write(on ? "Changing to light mode" : "Changing to fast mode");
+        Wake();
+    }
+
     public void SetThreads(MineMode mode, int n)
     {
         if (ThreadsOf(mode) == n) return;
@@ -550,6 +603,78 @@ public sealed partial class MiningService : IDisposable
         Save();
         if (_wanted && mode == Mode) Write($"Threads set to {n}");
         Wake();
+    }
+
+    // ---- How hard it works ----
+
+    /// <summary>Minutes: the longest time between rests, and the longest rest.</summary>
+    public const int MostRest = 600;
+    private readonly Stopwatch _sinceRest = new(), _rest = new();
+    private int _limit = 100, _goal;
+    private double _limitAt, _holdUntil;
+    /// <summary>For tests: how long a minute of the rests is, in seconds.</summary>
+    public double RestMinute { get; init; } = 60;
+    /// <summary>How much of its time each thread works at this moment, in percent.</summary>
+    public int LimitNow => Remote ? _seen.LimitNow : _limit;
+    /// <summary>Seconds until it goes on after a rest.</summary>
+    public double RestLeft => Remote ? _seen.RestLeft : _rest.IsRunning ? Math.Max(0, Data.RestFor * RestMinute - _rest.Elapsed.TotalSeconds) : 0;
+
+    /// <summary>The same percentage all the time.</summary>
+    public void SetCpu(int percent)
+    {
+        (Data.CpuRandom, Data.CpuLimit) = (false, Math.Clamp(percent, 1, 100));
+        if (Tell("cpu", Data.CpuLimit)) return;
+        Save();
+        Wake();
+    }
+
+    /// <summary>A percentage that wanders slowly between two others. Only on the computer of the person, not on a rented server.</summary>
+    public void SetCpuRandom(int from, int to)
+    {
+        if (Remote) return;
+        (from, to) = (Math.Clamp(from, 1, 100), Math.Clamp(to, 1, 100));
+        (Data.CpuRandom, Data.CpuFrom, Data.CpuTo) = (true, Math.Min(from, to), Math.Max(from, to));
+        _goal = 0;
+        Save();
+        Wake();
+    }
+
+    public void SetRests(bool on, int after, int rest)
+    {
+        (Data.Rests, Data.RestAfter, Data.RestFor) = (on, Math.Clamp(after, 1, MostRest), Math.Clamp(rest, 1, MostRest));
+        if (Tell("rests", on, Data.RestAfter, Data.RestFor)) return;
+        Save();
+        Wake();
+    }
+
+    /// <summary>The percentage for this moment. A random one moves at most 2 a second, so that the temperature does not jump.</summary>
+    private int NextLimit(double now)
+    {
+        if (!Data.CpuRandom) return Data.CpuLimit;
+        if (now - _limitAt < 0.9) return _limit;
+        _limitAt = now;
+        if (_goal < Data.CpuFrom || _goal > Data.CpuTo) (_goal, _holdUntil) = (Random.Shared.Next(Data.CpuFrom, Data.CpuTo + 1), 0);
+        if (_limit != _goal) { _holdUntil = 0; return _limit + Math.Clamp(_goal - _limit, -2, 2); }
+        if (_holdUntil == 0) _holdUntil = now + Random.Shared.Next(20, 91);
+        else if (now >= _holdUntil) (_goal, _holdUntil) = (Random.Shared.Next(Data.CpuFrom, Data.CpuTo + 1), 0);
+        return _limit;
+    }
+
+    /// <summary>Whether it rests now.</summary>
+    private bool Resting()
+    {
+        if (_rest.IsRunning && (!Data.Rests || RestLeft <= 0))
+        {
+            _rest.Reset();
+            _sinceRest.Reset();
+            Write("The rest is over, mining goes on");
+        }
+        if (Data.Rests && !_rest.IsRunning && _sinceRest.Elapsed.TotalSeconds >= Data.RestAfter * RestMinute)
+        {
+            _rest.Restart();
+            Write($"Resting for {Data.RestFor} minute{(Data.RestFor == 1 ? "" : "s")}");
+        }
+        return _rest.IsRunning;
     }
 
     /// <summary>In an app with a window: Start and Stop are remembered for <see cref="Opened"/>.</summary>
@@ -566,7 +691,7 @@ public sealed partial class MiningService : IDisposable
     {
         if (Data.Address.Length == 0) return;
         if (Remote) { (_wanted, State, Problem) = (true, MiningState.Preparing, null); Tell("start"); return; }
-        Problem = null; _mined.Reset(); _wanted = true; State = MiningState.Preparing;
+        Problem = null; _mined.Reset(); _sinceRest.Reset(); _rest.Reset(); _wanted = true; State = MiningState.Preparing;
         (_lastWait, _loggedHeight, _onBatteryLogged, _speedLoggedAt) = (null, 0, false, _clock.Elapsed.TotalSeconds);
         if (_remembers) GoOn(true);
         Write($"Started · {Threads} thread{(Threads == 1 ? "" : "s")} · pays to {Data.Address[..Math.Min(12, Data.Address.Length)]}…{Data.Address[^6..]}");
@@ -578,7 +703,7 @@ public sealed partial class MiningService : IDisposable
     /// it now and then (docs/FINALITY.md 12). Alone, 1% of the block goes there; together, one share.</summary>
     public Func<string?> ProofAddress { get; set; } = () => null;
     /// <summary>It mines, or will in a moment.</summary>
-    public bool Works => _wanted && State is MiningState.Mining or MiningState.Preparing or MiningState.Waiting;
+    public bool Works => _wanted && State is MiningState.Mining or MiningState.Preparing or MiningState.Waiting or MiningState.Resting;
 
     /// <summary>The node that this service keeps running, for the validator next to it.</summary>
     public Task<JsonElement> NodeAsync(string method, params object?[] args) => _node.CallAsync(method, null, _stop.Token, args);
@@ -646,6 +771,7 @@ public sealed partial class MiningService : IDisposable
         _engine?.Pause();
         _draft = null;
         _mined.Stop();
+        _sinceRest.Stop();
         if (_wanted) (State, Problem) = (MiningState.Waiting, why);
     }
 
@@ -657,7 +783,7 @@ public sealed partial class MiningService : IDisposable
         (State, Problem) = (MiningState.Off, why);
     }
 
-    private void ClosePool() { _pool?.Dispose(); _pool = null; }
+    private void ClosePool() { _pool?.Dispose(); _pool = null; _lightDrafts.Clear(); _lightNew.Clear(); (_lightTemplate, _lightFor) = (null, default); }
     private volatile bool _torChanged;
 
     /// <summary>Turns Tor on or off; the node of this app and the pool then connect again the new way.</summary>
@@ -669,7 +795,7 @@ public sealed partial class MiningService : IDisposable
     {
         if (!_wanted && _engine is not null) CloseEngine();
         var want = _wanted ? WantedPool : null;
-        if (_pool is { } old && old.Rules.Tag != want?.Tag) { ClosePool(); _drafts.Clear(); _lightDrafts.Clear(); (_draft, _draftAt) = (null, double.MinValue); Board.Serving = ""; }
+        if (_pool is { } old && old.Rules.Tag != want?.Tag) { ClosePool(); _drafts.Clear(); (_draft, _draftAt) = (null, double.MinValue); Board.Serving = ""; }
         if (_torChanged)
         {
             _torChanged = false;
@@ -712,10 +838,32 @@ public sealed partial class MiningService : IDisposable
             return;
         }
         if (_onBatteryLogged) { _onBatteryLogged = false; Write("Plugged in, mining goes on"); }
+        if (Resting())
+        {
+            _engine?.Pause();
+            _draft = null;
+            _mined.Stop();
+            _sinceRest.Stop();
+            _rates.Clear();
+            (State, Speed, Problem) = (MiningState.Resting, 0, null);
+            return;
+        }
+        if (_engine is not null && _light != (LightEngine || Data.Light))
+        {
+            // Only the calculating starts again: the pool, its members and the validator go on.
+            _engine.Dispose();
+            (_engine, _draft, _preparing, Speed) = (null, null, false, 0);
+            _drafts.Clear();
+            _rates.Clear();
+        }
         if (_engine is null)
         {
             _threads = Threads;
-            _engine = new MiningEngine(_engineProgram, _threads, LightEngine);
+            _light = LightEngine || Data.Light;
+            _engine = new MiningEngine(_engineProgram, _threads, _light);
+            _limit = 100;
+            // A random one begins at the lower end and climbs.
+            if (Data.CpuRandom) _engine.Limit(_limit = Data.CpuFrom);
             _engine.Told += Wake;
         }
         if (want is not null && _pool is null)
@@ -723,7 +871,7 @@ public sealed partial class MiningService : IDisposable
             bool open = want.Tag.Length == 0;
             _pool = new PoolService(_net, want, _node, _engineProgram, Path.GetDirectoryName(_file)!, _easiest, Write, PoolBind ?? (_net.Practice ? System.Net.IPAddress.Loopback : System.Net.IPAddress.Any), PoolPort ?? PoolRules.PortOf(_net), open ? Data.PoolPeers : [], !_net.Practice && _tor() ? "127.0.0.1:9050" : null, Board) { MyAddress = Data.Address, MyFee = want.Fee > 0 && OwnPool()?.PayTo == want.FeeTo };
             _pool.TipChanged += Wake;
-            _pool.LightJoined += _ => { _draftAt = double.MinValue; Wake(); };
+            _pool.LightJoined += l => { _lightNew.Enqueue(l); Wake(); };
             _pool.LightFound += (l, job, nonce, rx) => { _lightFound.Enqueue((l, job, nonce, rx)); Wake(); };
             var page = Mode; // a block counts for the page of its pool, also when another one is open by now
             _pool.PoolBlock += (s, mine) => { _poolBlocks.Enqueue((s, mine, page)); Wake(); };
@@ -737,6 +885,7 @@ public sealed partial class MiningService : IDisposable
         if (_pool is { } pool) pool.MyAddress = Data.Address;
         if (_engine.Problem is { } p) { Fail(p); return; }
         if (_threads != Threads) { _engine.Threads(_threads = Threads); _rates.Clear(); }
+        if (NextLimit(now) is var limit && limit != _limit) _engine.Limit(_limit = limit);
         if (_draft is null || _draft.Previous != tip || now - _draftAt > (_pool is null ? 30 : 5) || _pool is not null && _draft.Info?.Previous != _pool.TipId || _pool is null && _draft.Info is not null)
         {
             var address = Data.Address;
@@ -744,17 +893,18 @@ public sealed partial class MiningService : IDisposable
             var proof = ProofAddress();
             if (proof == address) proof = null; // mining pays the validator's owner anyway
             var t = await _node.CallAsync("getblocktemplate", null, _stop.Token, new { rules = new[] { "segwit" } });
+            _net.Reached(t.GetProperty("height").GetInt32() - 1);
             if (_pool is { } together)
             {
                 if (proof is not null && together.SharesOf(proof).Count == 0) address = proof;
                 if (together.Plan(address, t.GetProperty("coinbasevalue").GetInt64()) is not { } plan) { Wait("Getting the share chain from the other members"); return; }
                 _draft = BlockDraft.From(t, _ => plan.Outputs, plan.Time);
                 _draft.Info = plan.Info;
-                LightWork(together, t);
+                _lightTemplate = t;
             }
             else if (proof is not null)
             {
-                _draft = BlockDraft.From(t, r => [(r - r / 100, BlockDraft.PayTo(Bech32m.Decode(address, _net))), (r / 100, BlockDraft.PayTo(Bech32m.Decode(proof, _net)))]);
+                _draft = BlockDraft.From(t, r => [(r - r / 100, BlockDraft.PayTo(Bech32m.Decode(address, _net))), (r / 100, BlockDraft.PayTo(proof, _net))]);
                 _draft.Proof = _draft.Reward / 100;
             }
             else _draft = BlockDraft.From(t, Bech32m.Decode(address, _net));
@@ -772,18 +922,20 @@ public sealed partial class MiningService : IDisposable
             // In the first hours not from block 0, whose time says nothing about mining.
             if (!_net.Practice) NetworkSpeed = (await _node.CallAsync("getnetworkhashps", Math.Clamp(_draft.Height - 2, 1, 60))).GetDouble();
         }
+        if (_pool is { } lit) LightWork(lit);
         if (!_wanted) return;
         Problem = null;
         _lastWait = null;
         if (!_engine.Ready)
         {
-            if (!_preparing) { _preparing = true; _prepareClock.Restart(); Write("Preparing the RandomX dataset, 2.3 GB of memory"); }
+            if (!_preparing) { _preparing = true; _prepareClock.Restart(); Write(_light ? "Preparing light mode" : "Preparing the RandomX dataset, 2.3 GB of memory"); }
             State = MiningState.Preparing;
             return;
         }
-        if (_preparing) { _preparing = false; Write($"Dataset ready in {_prepareClock.Elapsed.TotalSeconds:0.0} s" + (_engine.LargePages ? " · large pages, faster" : " · normal pages")); _speedLoggedAt = now; }
+        if (_preparing) { _preparing = false; Write(_light ? "Ready · light mode, less memory and slower" : $"Dataset ready in {_prepareClock.Elapsed.TotalSeconds:0.0} s" + (_engine.LargePages ? " · large pages, faster" : " · normal pages")); _speedLoggedAt = now; }
         State = MiningState.Mining;
         _mined.Start();
+        _sinceRest.Start();
         _rates.Enqueue((now, _engine.Hashes));
         while (_rates.Count > 2 && now - _rates.Peek().At > 8) _rates.Dequeue();
         if (now - _rates.Peek().At > 1.5) Speed = Math.Max(0, (_engine.Hashes - _rates.Peek().Hashes) / (now - _rates.Peek().At));
@@ -818,34 +970,53 @@ public sealed partial class MiningService : IDisposable
         lock (_lock) Data.Blocks.Add(new() { Net = _net.Chain, Hash = hash, Height = d.Height, Reward = d.Reward - d.Proof, Confirmations = 1, For = Mode });
         Save();
     }
-    /// <summary>New work for every phone that mines through this member: the same block, with the share paying the phone.</summary>
-    private void LightWork(PoolService pool, JsonElement t)
+    private JsonElement? _lightTemplate;
+
+    /// <summary>New work for the phones that mine through this member: the same block, with the share paying the phone. All get it for
+    /// a new share or block and now and then for new payments; one that just joined gets it at once. Beside the mining loop, so that many phones do not hold it up.</summary>
+    private void LightWork(PoolService pool)
     {
-        var lights = pool.Lights;
-        // Pool blocks a day: its part of the speed of the network, at 288 blocks a day (more on the test network).
-        double day = NetworkSpeed > 0 ? Math.Min(1, pool.Speed / NetworkSpeed) * 288 : 0;
-        if (_lightDrafts.Count > 8 * Math.Max(1, lights.Length)) _lightDrafts.Clear();
-        foreach (var light in lights)
+        if (_lightTemplate is not { } t || !_lightWork.IsCompleted) return;
+        var now = _clock.Elapsed.TotalSeconds;
+        var on = (pool.TipId, t.GetProperty("previousblockhash").GetString()!);
+        bool all = (_lightFor.Share, _lightFor.Block) != on || now - _lightFor.At > 20;
+        if (!all && _lightNew.IsEmpty) return;
+        var joined = new List<PoolService.LightMember>();
+        while (_lightNew.TryDequeue(out var l)) joined.Add(l);
+        var lights = all ? pool.Lights : [.. joined];
+        if (all) _lightFor = (on.TipId, on.Item2, now);
+        if (lights.Length == 0) return;
+        _lightWork = Task.Run(() =>
         {
-            if (pool.Plan(light.Address, t.GetProperty("coinbasevalue").GetInt64()) is not { } plan) return;
-            var d = BlockDraft.From(t, _ => plan.Outputs, plan.Time);
-            d.Info = plan.Info;
-            var id = "L" + (++_job);
-            _lightDrafts[id] = (d, light);
-            var job = BigInteger.Max(plan.Info.Target, BigInteger.Min(d.Target, _easiest));
-            light.Send(new { t = "work", id, header = Convert.ToHexStringLower(d.Header), target = Convert.ToHexStringLower(job.ToByteArray(true, true)).PadLeft(64, '0'), height = d.Height, share = plan.Info.Height, reward = d.Reward, part = pool.PartOf(light.Address), day, peers = pool.Peers });
-        }
+            // What a phone finds for older work comes too late.
+            foreach (var old in _lightDrafts.Where(d => now - d.Value.At > 90).ToList()) _lightDrafts.TryRemove(old.Key, out _);
+            var rest = BlockRest.From(t);
+            // Pool blocks a day: its part of the speed of the network, at 288 blocks a day (more on the test network).
+            double day = NetworkSpeed > 0 ? Math.Min(1, pool.Speed / NetworkSpeed) * 288 : 0;
+            var parts = pool.Parts();
+            int peers = pool.Peers;
+            foreach (var light in lights)
+            {
+                if (pool.PlanOn(light.Address, t.GetProperty("coinbasevalue").GetInt64()) is not { } plan) return;
+                var random = RandomNumberGenerator.GetBytes(8);
+                var d = BlockDraft.From(t, _ => plan.Outputs, plan.Time, rest, random);
+                var id = "L" + Interlocked.Increment(ref _lightJob);
+                _lightDrafts[id] = new(light, now, t, rest, plan.Parent, plan.Info, plan.Time, random);
+                var job = BigInteger.Max(plan.Info.Target, BigInteger.Min(d.Target, _easiest));
+                light.Send(new { t = "work", id, header = Convert.ToHexStringLower(d.Header), target = Convert.ToHexStringLower(job.ToByteArray(true, true)).PadLeft(64, '0'), height = d.Height, share = plan.Info.Height, reward = d.Reward, part = parts.GetValueOrDefault(light.Address), day, peers });
+            }
+        });
     }
 
     /// <summary>A share that a phone found: checked here with RandomX, then passed on like one of this computer, and sent to the node when it is also a block.</summary>
     private async Task LightSubmitAsync(PoolService.LightMember light, string job, uint nonce, byte[] randomX)
     {
         if (!_lightDrafts.TryGetValue(job, out var w) || w.For != light || _engine is not { Ready: true } engine || _pool is not { } pool) { light.Send(new { t = "took", id = job, share = false, block = false, why = "old work" }); return; }
-        var d = w.Draft;
+        var d = w.Make(pool);
         var header = d.HeaderWith(nonce, randomX);
         var (right, commitment) = await engine.VerifyAsync(header, _stop.Token);
-        if (!right || commitment > d.Info!.Target) { light.Send(new { t = "took", id = job, share = false, block = false, why = right ? "not enough work" : "wrong RandomX hash" }); return; }
-        _lightDrafts.Remove(job);
+        if (!right || commitment > d.Info!.Target) { light.Send(new { t = "took", id = job, share = false, block = false, why = right ? "not enough work" : "wrong RandomX hash" }); light.Wrong(); return; }
+        _lightDrafts.TryRemove(job, out _);
         Write($"A phone found share {d.Info.Height:N0} ({light.Name})", true);
         pool.Found(new Share { Info = d.Info, Header = header, Coinbase = d.Coinbase, Branch = d.Branch }, commitment);
         bool block = commitment <= BigInteger.Min(d.Target, _easiest);
@@ -884,6 +1055,7 @@ public sealed partial class MiningService : IDisposable
     private async Task CheckBlocksAsync()
     {
         Height = (await _node.CallAsync("getblockcount")).GetInt32();
+        _net.Reached(Height);
         List<MinedBlock> all;
         lock (_lock) all = [.. Data.Blocks.Where(b => b.Net is null || b.Net == _net.Chain)];
         // Deep blocks do not change any more.

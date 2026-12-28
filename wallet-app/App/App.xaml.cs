@@ -10,6 +10,7 @@ namespace Bitgem.Wallet.App;
 
 public partial class App : Application
 {
+    public const string Title = "Bitgem Wallet";
     private Mutex? _single;
     public static Session Session { get; private set; } = null!;
     public static MainWindow Shell => (MainWindow)Current.MainWindow;
@@ -25,7 +26,7 @@ public partial class App : Application
         _single = new Mutex(true, "BitgemWallet-" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(folder.ToLowerInvariant())))[..16], out var first);
         if (!first)
         {
-            MessageBox.Show("Bitgem Wallet is already open.", "Bitgem Wallet", MessageBoxButton.OK, MessageBoxImage.Information);
+            MessageBox.Show("Bitgem Wallet is already open.", Title, MessageBoxButton.OK, MessageBoxImage.Information);
             Shutdown();
             return;
         }
@@ -33,13 +34,14 @@ public partial class App : Application
         {
             x.Handled = true;
             if (MainWindow is MainWindow m && m.IsLoaded) m.Tell("Something went wrong", x.Exception.Message);
-            else { MessageBox.Show(x.Exception.Message, "Bitgem Wallet", MessageBoxButton.OK, MessageBoxImage.Error); Shutdown(1); }
+            else { MessageBox.Show(x.Exception.Message, Title, MessageBoxButton.OK, MessageBoxImage.Error); Shutdown(1); }
         };
         Session = new Session(folder);
         Session.Load();
         ApplyTheme();
         SystemEvents.UserPreferenceChanged += (_, _) => Dispatcher.BeginInvoke(ApplyTheme);
         MainWindow = new MainWindow();
+        if (e.Args.Contains("--background")) Background.Apply(MainWindow);
         MainWindow.Show();
     }
 

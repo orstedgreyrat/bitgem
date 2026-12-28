@@ -137,12 +137,14 @@ public partial class MainWindow : Window, IPopup
             MiningState.Mining => ($"Mining {(together ? "together " : "")}for {(int)M.Elapsed.TotalHours:00}:{M.Elapsed:mm\\:ss}" + (pool is null ? "" : OtherMembers(pool.Others)), speed.ToString("N0"), "H/s"),
             MiningState.Battery => ("Paused, because the computer runs on battery", "0", "H/s"),
             MiningState.Waiting => (M.Problem ?? "Waiting for the Bitgem node", "0", "H/s"),
+            MiningState.Resting => ($"Resting, back in {(M.RestLeft > 60 ? $"{Math.Ceiling(M.RestLeft / 60):0} min" : $"{Math.Ceiling(M.RestLeft):0} s")}", "0", "H/s"),
             _ => (M.Problem ?? (!ready ? "Add your GEM address to start" : choose ? "Join a pool below to start" : "Not mining"), "0", "H/s"),
         };
         if (choose && state == MiningState.Mining) StateText.Text = "Mining, but not in a pool. Join one below";
         SideSpeed.Text = $"{speed:N0} H/s";
         var signs = App.Validator.State == ValidatorState.Active;
         MinePage.IsEnabled = M.Linked;
+        Cpu.Show(M);
         if (_tab == Tab.Settings) ShowPlace();
         SideState.Text = state switch
         {
@@ -150,11 +152,12 @@ public partial class MainWindow : Window, IPopup
             MiningState.Mining => signs ? "Mining and signing" : M.Mode == MineMode.Pool ? "Mining in a pool" : M.InPool ? "Mining together" : "Mining",
             MiningState.Battery => "Paused on battery",
             MiningState.Waiting => "Waiting for the node",
+            MiningState.Resting => "Resting",
             _ => signs ? "Signing, not mining" : "Not mining",
         };
         if (M.Remote) SideState.Text = !M.Linked ? "VPS not connected" : state is MiningState.Mining or MiningState.Off ? $"{SideState.Text} on VPS" : SideState.Text;
         SideDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, state == MiningState.Mining ? "Brand" : "Mute");
-        Shade.Visibility = state is MiningState.Battery or MiningState.Waiting || !ready ? Visibility.Visible : Visibility.Collapsed;
+        Shade.Visibility = state is MiningState.Battery or MiningState.Waiting or MiningState.Resting || !ready ? Visibility.Visible : Visibility.Collapsed;
         Dot.Opacity = state == MiningState.Mining && DateTime.Now.Millisecond >= 500 ? 0.4 : 1;
         StartStop.Content = state == MiningState.Off ? "Start mining" : "Stop mining";
         StartStop.IsEnabled = ready && (!choose || state != MiningState.Off);
@@ -176,7 +179,7 @@ public partial class MainWindow : Window, IPopup
         {
             MiningState.Battery => "Goes on when it is plugged in",
             MiningState.Preparing => "Fills 2.3 GB of memory",
-            MiningState.Waiting => "Goes on by itself",
+            MiningState.Waiting or MiningState.Resting => "Goes on by itself",
             _ => "Needs 2.5 GB of free memory",
         };
         Earned.Text = $"{Gem(earned)} GEM";

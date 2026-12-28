@@ -6,6 +6,7 @@
 #define BITGEM_EVM_STORE_H
 
 #include <bitgem/evm/executor.h>
+#include <bitgem/finality/finality.h>
 #include <bitgem/evm/state.h>
 #include <dbwrapper.h>
 #include <sync.h>
@@ -96,7 +97,7 @@ Accounts& NodeAccounts();
  * leave the state as it was. An error if a call is not valid. For tests and tools; the miner
  * leaves bad calls out instead (node/miner.cpp).
  */
-std::string FillBlock(Accounts& accounts, CBlock& block, const CBlockIndex* prev, const CCoinsViewCache& coins, const Consensus::Params& params, const std::vector<std::pair<uint256, CAmount>>& payouts = {});
+std::string FillBlock(Accounts& accounts, CBlock& block, const CBlockIndex* prev, const CCoinsViewCache& coins, const Consensus::Params& params, const std::vector<std::pair<gemfinal::Owner, CAmount>>& payouts = {});
 
 } // namespace gemevm
 

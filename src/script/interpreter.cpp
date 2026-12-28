@@ -6,7 +6,9 @@
 #include <script/interpreter.h>
 
 #include <bitgem/crypto/mldsa.h>
+#include <bitgem/crypto/slhdsa.h>
 
+#include <crypto/common.h>
 #include <crypto/ripemd160.h>
 #include <crypto/sha1.h>
 #include <crypto/sha256.h>
@@ -433,6 +435,7 @@ static bool EvalChecksig(const valtype& sig, const valtype& pubkey, CScript::con
         return EvalChecksigMLDSAScript(sig, pubkey, execdata, checker, sigversion, serror, success);
     case SigVersion::TAPROOT:
     case SigVersion::WITNESS_V2_MLDSA:
+    case SigVersion::WITNESS_V5_VAULT:
         // Key path spending in Taproot, and Bitgem ML-DSA spends, have no script, so this is unreachable.
         break;
     }
@@ -1451,8 +1454,8 @@ void PrecomputedTransactionData::Init(const T& txTo, std::vector<CTxOut>&& spent
     for (size_t inpos = 0; inpos < txTo.vin.size() && !(uses_bip143_segwit && uses_bip341_taproot); ++inpos) {
         if (!txTo.vin[inpos].scriptWitness.empty()) {
             if (m_spent_outputs_ready && m_spent_outputs[inpos].scriptPubKey.size() == 2 + WITNESS_V1_TAPROOT_SIZE &&
-                (m_spent_outputs[inpos].scriptPubKey[0] == OP_1 || m_spent_outputs[inpos].scriptPubKey[0] == OP_2 || m_spent_outputs[inpos].scriptPubKey[0] == OP_3)) {
-                // Bitgem: ML-DSA spends (OP_2 and OP_3, 32 bytes) use the same precomputed data.
+                (m_spent_outputs[inpos].scriptPubKey[0] == OP_1 || m_spent_outputs[inpos].scriptPubKey[0] == OP_2 || m_spent_outputs[inpos].scriptPubKey[0] == OP_3 || m_spent_outputs[inpos].scriptPubKey[0] == OP_5 || m_spent_outputs[inpos].scriptPubKey[0] == OP_6)) {
+                // Bitgem: ML-DSA spends (OP_2 and OP_3, 32 bytes) and vaults (OP_5 and OP_6) use the same precomputed data.
                 // Treat every witness-bearing spend with 34-byte scriptPubKey that starts with OP_1 as a Taproot
                 // spend. This only works if spent_outputs was provided as well, but if it wasn't, actual validation
                 // will fail anyway. Note that this branch may trigger for scriptPubKeys that aren't actually segwit
@@ -1501,6 +1504,7 @@ template PrecomputedTransactionData::PrecomputedTransactionData(const CMutableTr
 
 const HashWriter HASHER_TAPSIGHASH{TaggedHash("TapSighash")};
 const HashWriter HASHER_MLDSASIGHASH{TaggedHash("Bitgem/MLDSASighash")};
+const HashWriter HASHER_VAULTSIGHASH{TaggedHash("Bitgem/VaultSighash")};
 const HashWriter HASHER_TAPLEAF{TaggedHash("TapLeaf")};
 const HashWriter HASHER_TAPBRANCH{TaggedHash("TapBranch")};
 
@@ -1526,7 +1530,8 @@ bool SignatureHashSchnorr(uint256& hash_out, ScriptExecutionData& execdata, cons
         // key_version is not used and left uninitialized.
         break;
     case SigVersion::WITNESS_V2_MLDSA:
-        // Like a Taproot key path spend, with its own tag.
+    case SigVersion::WITNESS_V5_VAULT:
+        // Like a Taproot key path spend, each with its own tag.
         ext_flag = 0;
         break;
     case SigVersion::WITNESS_V3_MLDSA_SCRIPT:
@@ -1550,7 +1555,7 @@ bool SignatureHashSchnorr(uint256& hash_out, ScriptExecutionData& execdata, cons
         return HandleMissingData(mdb);
     }
 
-    HashWriter ss{sigversion == SigVersion::WITNESS_V2_MLDSA || sigversion == SigVersion::WITNESS_V3_MLDSA_SCRIPT ? HASHER_MLDSASIGHASH : HASHER_TAPSIGHASH};
+    HashWriter ss{sigversion == SigVersion::WITNESS_V5_VAULT ? HASHER_VAULTSIGHASH : sigversion == SigVersion::WITNESS_V2_MLDSA || sigversion == SigVersion::WITNESS_V3_MLDSA_SCRIPT ? HASHER_MLDSASIGHASH : HASHER_TAPSIGHASH};
 
     // Epoch
     static constexpr uint8_t EPOCH = 0;
@@ -1812,6 +1817,22 @@ bool GenericTransactionSignatureChecker<T>::CheckMLDSASignature(std::span<const 
         return set_error(serror, SCRIPT_ERR_MLDSA_SIG_HASHTYPE);
     }
     if (!mldsa44::Verify(sig, sighash, pubkey)) return set_error(serror, SCRIPT_ERR_MLDSA_SIG);
+    return true;
+}
+
+template <class T>
+bool GenericTransactionSignatureChecker<T>::CheckVaultSignatures(std::span<const unsigned char> mldsa_sig, std::span<const unsigned char> mldsa_pubkey, std::span<const unsigned char> slhdsa_sig, std::span<const unsigned char> slhdsa_pubkey, ScriptExecutionData& execdata, ScriptError* serror) const
+{
+    if (mldsa_sig.size() != mldsa44::SIGNATURE_SIZE) return set_error(serror, SCRIPT_ERR_MLDSA_SIG_SIZE);
+    if (slhdsa_sig.size() != slhdsa::SIGNATURE_SIZE) return set_error(serror, SCRIPT_ERR_SLHDSA_SIG_SIZE);
+    uint256 sighash;
+    if (!this->txdata) return HandleMissingData(m_mdb);
+    if (!SignatureHashSchnorr(sighash, execdata, *txTo, nIn, SIGHASH_DEFAULT, SigVersion::WITNESS_V5_VAULT, *this->txdata, m_mdb)) {
+        return set_error(serror, SCRIPT_ERR_MLDSA_SIG_HASHTYPE);
+    }
+    // One good signature is never enough: that is what a vault is for.
+    if (!mldsa44::Verify(mldsa_sig, sighash, mldsa_pubkey)) return set_error(serror, SCRIPT_ERR_MLDSA_SIG);
+    if (!slhdsa::Verify(slhdsa_sig, sighash, slhdsa_pubkey)) return set_error(serror, SCRIPT_ERR_SLHDSA_SIG);
     return true;
 }
 
@@ -2109,6 +2130,30 @@ static bool VerifyWitnessProgram(const CScriptWitness& witness, int witversion, 
         execdata.m_validation_weight_left = ::GetSerializeSize(witness) + VALIDATION_WEIGHT_OFFSET;
         execdata.m_validation_weight_left_init = true;
         return ExecuteWitnessScript(std::move(stack), exec_script, flags, SigVersion::WITNESS_V3_MLDSA_SCRIPT, checker, execdata, serror);
+    } else if ((witversion == 5 || witversion == 6) && program.size() == WITNESS_V5_VAULT_SIZE && !is_p2sh && (flags & SCRIPT_VERIFY_VAULT)) {
+        // Bitgem: a vault. The witness is <ML-DSA-44 signature> <ML-DSA-44 public key> <SLH-DSA signature>
+        // <SLH-DSA public key>, and the program is the SHA256 of both public keys, one after the other.
+        // Exactly these four items, so nobody can add anything on the way.
+        // Version 6 is a vault's ticket or bond: a fifth item is the height before which it cannot be spent, and
+        // the program is the SHA256 of that height (4 bytes) and the vault's own hash. The signatures cover the
+        // spent output, so one for the vault itself does not fit its ticket.
+        const bool locked{witversion == 6};
+        if (stack.size() != (locked ? 5 : 4)) return set_error(serror, SCRIPT_ERR_WITNESS_PROGRAM_MISMATCH);
+        const auto& mldsa_pubkey{stack[1]};
+        const auto& slhdsa_pubkey{stack[3]};
+        if (mldsa_pubkey.size() != mldsa44::PUBLIC_KEY_SIZE || slhdsa_pubkey.size() != slhdsa::PUBLIC_KEY_SIZE) return set_error(serror, SCRIPT_ERR_WITNESS_PROGRAM_MISMATCH);
+        uint256 key_hash;
+        CSHA256().Write(mldsa_pubkey.data(), mldsa_pubkey.size()).Write(slhdsa_pubkey.data(), slhdsa_pubkey.size()).Finalize(key_hash.begin());
+        if (locked) {
+            if (stack[4].size() != 4) return set_error(serror, SCRIPT_ERR_WITNESS_PROGRAM_MISMATCH);
+            CSHA256().Write(stack[4].data(), 4).Write(key_hash.begin(), 32).Finalize(key_hash.begin());
+        }
+        if (memcmp(key_hash.begin(), program.data(), WITNESS_V5_VAULT_SIZE)) return set_error(serror, SCRIPT_ERR_WITNESS_PROGRAM_MISMATCH);
+        if (locked && !checker.CheckLockTime(CScriptNum{int64_t{ReadLE32(stack[4].data())}})) return set_error(serror, SCRIPT_ERR_UNSATISFIED_LOCKTIME);
+        execdata.m_annex_init = true;
+        execdata.m_annex_present = false;
+        if (!checker.CheckVaultSignatures(stack[0], mldsa_pubkey, stack[2], slhdsa_pubkey, execdata, serror)) return false;
+        return set_success(serror);
     } else if (!is_p2sh && CScript::IsPayToAnchor(witversion, program)) {
         return true;
     } else {
@@ -2312,6 +2357,7 @@ const std::map<std::string, script_verify_flag_name>& ScriptFlagNamesToEnum()
         FLAG_NAME(TAPROOT),
         FLAG_NAME(DISCOURAGE_UPGRADABLE_PUBKEYTYPE),
         FLAG_NAME(MLDSA),
+        FLAG_NAME(VAULT),
         FLAG_NAME(DISCOURAGE_OP_SUCCESS),
         FLAG_NAME(DISCOURAGE_UPGRADABLE_TAPROOT_VERSION),
     };

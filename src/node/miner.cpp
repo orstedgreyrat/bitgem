@@ -276,7 +276,7 @@ std::unique_ptr<CBlockTemplate> BlockAssembler::CreateNewBlock()
     return std::move(pblocktemplate);
 }
 
-void BlockAssembler::RunContracts(const CBlockIndex* prev, const std::vector<std::pair<uint256, CAmount>>& payouts)
+void BlockAssembler::RunContracts(const CBlockIndex* prev, const std::vector<std::pair<gemfinal::Owner, CAmount>>& payouts)
 {
     AssertLockHeld(::cs_main);
     CBlock& block{pblocktemplate->block};

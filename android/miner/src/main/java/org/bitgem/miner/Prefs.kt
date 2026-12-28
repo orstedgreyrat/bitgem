@@ -22,15 +22,23 @@ class Prefs(context: Context) {
     var light: Boolean get() = p.getBoolean("light", !bigMemory); set(v) = p.edit().putBoolean("light", v).apply()
     /** A member to try first, chosen by the person; empty: any known member. */
     var helper: String get() = p.getString("helper", DEFAULT_HELPER)!!; set(v) = p.edit().putString("helper", v).apply()
+    /** The pool of a validator that this phone joined, and whether it mines there; else it mines together, in the open pool. */
+    var pool: Pool? get() = Pool.load(p.getString("pool", "")!!); set(v) = p.edit().putString("pool", v?.save() ?: "").apply()
+    var inPool: Boolean get() = p.getBoolean("inPool", false); set(v) = p.edit().putBoolean("inPool", v).apply()
     var wanted: Boolean get() = p.getBoolean("wanted", false); set(v) = p.edit().putBoolean("wanted", v).apply()
 
     companion object {
         /** Whether the main network has its first block: see Network.Launched in wallet-app/Core/Address.cs. */
         const val LAUNCHED = true
-        val NET = if (LAUNCHED) "gem" else "tgem"
+        var NET = if (LAUNCHED) "gem" else "tgem"; private set
         /** Where a new phone starts looking for members: the meeting point of the network. More seeds, run by
          *  different people, belong in this list; any one of them is enough. */
-        val SEEDS = listOf(if (LAUNCHED) "main.bitgem.org:24446" else "testnet.bitgem.org:34446")
+        var SEEDS = listOf(if (LAUNCHED) "main.bitgem.org:24446" else "testnet.bitgem.org:34446"); private set
+        /** The server of the network, which knows the names of the validators. */
+        var SITE = if (LAUNCHED) "https://main.bitgem.org" else "http://testnet.bitgem.org:34480"; private set
+        var PRACTICE = false; private set
+        /** Debug builds only: the practice network of one computer, for tests. */
+        fun practice(net: String, seed: String) { NET = net; SEEDS = listOf(seed); SITE = ""; PRACTICE = true }
         const val DEFAULT_HELPER = ""
         const val RESUME_BELOW = 5
     }
@@ -53,4 +61,6 @@ object GemAddress {
         val v = hrp.map { it.code shr 5 } + 0 + hrp.map { it.code and 31 } + data
         return polymod(v.toIntArray()) == 0x2bc830a3
     }
+    /** A vault, as gem2z...: bech32m with the prefix gem2, written without the 1 that follows a prefix. A validator may have its pool's fee paid to one. */
+    fun validVault(a: String, hrp: String = Prefs.NET): Boolean = a.startsWith(hrp + "2") && valid(hrp + "21" + a.substring(hrp.length + 1), hrp + "2")
 }

@@ -2,13 +2,14 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or https://opensource.org/license/mit/.
 
-// RPCs to make ML-DSA-44 keys and to sign transactions with them, until the
+// RPCs to make ML-DSA-44 keys and vault keys (ML-DSA-44 with SLH-DSA-SHA2-128s) and to sign transactions with them, until the
 // wallet keeps ML-DSA keys itself.
 
 #include <rpc/register.h> // IWYU pragma: associated
 
 #include <addresstype.h>
 #include <bitgem/crypto/mldsa.h>
+#include <bitgem/crypto/slhdsa.h>
 #include <bitgem/evm/calls.h>
 #include <coins.h>
 #include <core_io.h>
@@ -58,7 +59,70 @@ CTxDestination MLDSADestination(std::span<const unsigned char> pub)
 {
     return WitnessUnknown{2, KeyHash(pub)};
 }
+
+/** The secret of a vault: the ML-DSA-44 seed, then the SLH-DSA seed. */
+constexpr size_t VAULT_SEED_SIZE{mldsa44::SEED_SIZE + slhdsa::SEED_SIZE};
+
+struct VaultKey {
+    MLDSAKey mldsa;
+    std::array<unsigned char, slhdsa::PUBLIC_KEY_SIZE> slhdsa_pub;
+    std::array<unsigned char, slhdsa::SECRET_KEY_SIZE> slhdsa_sec;
+    ~VaultKey() { memory_cleanse(slhdsa_sec.data(), slhdsa_sec.size()); }
+
+    std::vector<unsigned char> Program() const
+    {
+        std::vector<unsigned char> hash(CSHA256::OUTPUT_SIZE);
+        CSHA256().Write(mldsa.pub.data(), mldsa.pub.size()).Write(slhdsa_pub.data(), slhdsa_pub.size()).Finalize(hash.data());
+        return hash;
+    }
+};
+
+void MakeVaultKey(std::span<const unsigned char, VAULT_SEED_SIZE> seed, VaultKey& key)
+{
+    MakeKey(seed.first<mldsa44::SEED_SIZE>(), key.mldsa);
+    if (!slhdsa::KeyPairFromSeed(seed.last<slhdsa::SEED_SIZE>(), key.slhdsa_pub, key.slhdsa_sec)) throw JSONRPCError(RPC_INTERNAL_ERROR, "SLH-DSA key generation failed");
+}
 } // namespace
+
+static RPCMethod createvaultkey()
+{
+    return RPCMethod{
+        "createvaultkey",
+        "Create a new vault and its gem2z... address. Its coins move only with two signatures of different kinds,\n"
+        "ML-DSA-44 and SLH-DSA-SHA2-128s, so a weakness in one of them does not open it. Payments from it cost more.\n"
+        "The seed is the secret: whoever has it can spend everything sent to the address.\n"
+        "Keep it safe and never share it. The node does not store it.\n",
+        {},
+        RPCResult{
+            RPCResult::Type::OBJ, "", "",
+            {
+                {RPCResult::Type::STR, "address", "The address that receives coins"},
+                {RPCResult::Type::STR_HEX, "seed", "The 80-byte secret seed: 32 bytes for ML-DSA-44, then 48 bytes for SLH-DSA"},
+                {RPCResult::Type::STR_HEX, "pubkey", "The 1312-byte ML-DSA-44 public key"},
+                {RPCResult::Type::STR_HEX, "slhdsapubkey", "The 32-byte SLH-DSA public key"},
+                {RPCResult::Type::STR_HEX, "scriptPubKey", "The output script"},
+            }},
+        RPCExamples{HelpExampleCli("createvaultkey", "") + HelpExampleRpc("createvaultkey", "")},
+        [](const RPCMethod& self, const JSONRPCRequest& request) -> UniValue {
+            std::array<unsigned char, VAULT_SEED_SIZE> seed;
+            // GetStrongRandBytes gives at most 32 bytes at a time.
+            GetStrongRandBytes(std::span{seed}.subspan(0, 32));
+            GetStrongRandBytes(std::span{seed}.subspan(32, 32));
+            GetStrongRandBytes(std::span{seed}.subspan(64));
+            VaultKey key;
+            MakeVaultKey(seed, key);
+            const CTxDestination dest{WitnessUnknown{5, key.Program()}};
+            UniValue result(UniValue::VOBJ);
+            result.pushKV("address", EncodeDestination(dest));
+            result.pushKV("seed", HexStr(seed));
+            result.pushKV("pubkey", HexStr(key.mldsa.pub));
+            result.pushKV("slhdsapubkey", HexStr(key.slhdsa_pub));
+            result.pushKV("scriptPubKey", HexStr(GetScriptForDestination(dest)));
+            memory_cleanse(seed.data(), seed.size());
+            return result;
+        },
+    };
+}
 
 static RPCMethod createmldsakey()
 {
@@ -101,7 +165,7 @@ static RPCMethod signrawtransactionwithmldsakey()
 {
     return RPCMethod{
         "signrawtransactionwithmldsakey",
-        "Sign the inputs of a raw transaction that spend from ML-DSA addresses (gem1z...).\n"
+        "Sign the inputs of a raw transaction that spend from ML-DSA addresses (gem1z...) and vaults (gem2z...).\n"
         "Every input must be known, from the UTXO set, the mempool, or the prevtxs argument,\n"
         "because an ML-DSA signature covers the amounts and scripts of all spent outputs.\n"
         "The signature hash type is SIGHASH_DEFAULT (all inputs and outputs).\n"
@@ -109,7 +173,7 @@ static RPCMethod signrawtransactionwithmldsakey()
         "call output (OP_4 <20-byte address>), and its signature covers that data.\n",
         {
             {"hexstring", RPCArg::Type::STR, RPCArg::Optional::NO, "The transaction hex string"},
-            {"seeds", RPCArg::Type::ARR, RPCArg::Optional::NO, "The 32-byte seeds from createmldsakey",
+            {"seeds", RPCArg::Type::ARR, RPCArg::Optional::NO, "The 32-byte seeds from createmldsakey and the 80-byte seeds from createvaultkey",
                 {
                     {"seed", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "A seed"},
                 },
@@ -162,9 +226,17 @@ static RPCMethod signrawtransactionwithmldsakey()
 
             // Keys by the program (SHA256 of the public key) of their address.
             std::map<std::vector<unsigned char>, MLDSAKey> keys;
+            std::map<std::vector<unsigned char>, VaultKey> vaults;
             for (const UniValue& value : request.params[1].get_array().getValues()) {
                 auto seed{TryParseHex<unsigned char>(value.get_str())};
-                if (!seed || seed->size() != mldsa44::SEED_SIZE) throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Invalid seed: expected 32 bytes in hex");
+                if (seed && seed->size() == VAULT_SEED_SIZE) {
+                    VaultKey vault;
+                    MakeVaultKey(std::span<const unsigned char, VAULT_SEED_SIZE>{seed->data(), VAULT_SEED_SIZE}, vault);
+                    memory_cleanse(seed->data(), seed->size());
+                    vaults[vault.Program()] = vault;
+                    continue;
+                }
+                if (!seed || seed->size() != mldsa44::SEED_SIZE) throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Invalid seed: expected 32 bytes in hex, or 80 for a vault");
                 MLDSAKey key;
                 MakeKey(std::span<const unsigned char, mldsa44::SEED_SIZE>{seed->data(), mldsa44::SEED_SIZE}, key);
                 memory_cleanse(seed->data(), seed->size());
@@ -209,7 +281,31 @@ static RPCMethod signrawtransactionwithmldsakey()
             for (unsigned int i = 0; i < mtx.vin.size(); ++i) {
                 int version;
                 std::vector<unsigned char> program;
-                if (!spent[i].scriptPubKey.IsWitnessProgram(version, program) || version != 2 || program.size() != WITNESS_V2_MLDSA_SIZE) continue;
+                if (!spent[i].scriptPubKey.IsWitnessProgram(version, program)) continue;
+                if (version == 5 && program.size() == WITNESS_V5_VAULT_SIZE) {
+                    const auto vault{vaults.find(program)};
+                    if (vault == vaults.end()) continue;
+                    const VaultKey& key{vault->second};
+                    ScriptExecutionData execdata;
+                    execdata.m_annex_init = true;
+                    execdata.m_annex_present = false;
+                    uint256 sighash;
+                    std::array<unsigned char, mldsa44::RANDOM_SIZE> random;
+                    std::array<unsigned char, slhdsa::RANDOM_SIZE> slhdsa_random;
+                    GetStrongRandBytes(random);
+                    GetStrongRandBytes(slhdsa_random);
+                    std::vector<unsigned char> sig(mldsa44::SIGNATURE_SIZE), slhdsa_sig(slhdsa::SIGNATURE_SIZE);
+                    if (!SignatureHashSchnorr(sighash, execdata, mtx, i, SIGHASH_DEFAULT, SigVersion::WITNESS_V5_VAULT, txdata, MissingDataBehavior::FAIL) ||
+                        !mldsa44::Sign(std::span<unsigned char, mldsa44::SIGNATURE_SIZE>{sig}, sighash, key.mldsa.sec, random) ||
+                        !slhdsa::Sign(std::span<unsigned char, slhdsa::SIGNATURE_SIZE>{slhdsa_sig}, sighash, key.slhdsa_sec, slhdsa_random)) {
+                        input_errors[i] = Untranslated("Signing failed");
+                        continue;
+                    }
+                    const std::vector<std::vector<unsigned char>> items{sig, {key.mldsa.pub.begin(), key.mldsa.pub.end()}, slhdsa_sig, {key.slhdsa_pub.begin(), key.slhdsa_pub.end()}};
+                    mtx.vin[i].scriptWitness = CScriptWitness{items};
+                    continue;
+                }
+                if (version != 2 || program.size() != WITNESS_V2_MLDSA_SIZE) continue;
                 const auto it{keys.find(program)};
                 if (it == keys.end()) continue;
                 const bool with_call{i == 0 && call};
@@ -258,6 +354,7 @@ void RegisterMLDSARPCCommands(CRPCTable& t)
 {
     static const CRPCCommand commands[]{
         {"rawtransactions", &createmldsakey},
+        {"rawtransactions", &createvaultkey},
         {"rawtransactions", &signrawtransactionwithmldsakey},
     };
     for (const auto& c : commands) {

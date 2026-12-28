@@ -36,17 +36,28 @@ namespace {
 
 constexpr const char* LOCK_NAMES[]{"7d", "30d", "3m", "6m"};
 
-/** The owner hash of a gem1z... address: the SHA256 of its ML-DSA key. */
-uint256 OwnerOf(const UniValue& value)
+/** The owner behind an address: gem1z..., or gem2z... for a vault. */
+gemfinal::Owner OwnerOf(const UniValue& value)
 {
     const CTxDestination dest{DecodeDestination(value.get_str())};
     const auto* w = std::get_if<WitnessUnknown>(&dest);
-    if (!w || w->GetWitnessVersion() != 2 || w->GetWitnessProgram().size() != 32) {
-        throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "The owner must be a quantum-resistant address (gem1z...)");
+    if (!w || (w->GetWitnessVersion() != 2 && w->GetWitnessVersion() != 5) || w->GetWitnessProgram().size() != 32) {
+        throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "The owner must be a quantum-resistant address (gem1z... or gem2z...)");
     }
-    uint256 owner;
-    std::copy(w->GetWitnessProgram().begin(), w->GetWitnessProgram().end(), owner.begin());
-    return owner;
+    return {uint256{w->GetWitnessProgram()}, w->GetWitnessVersion() == 5};
+}
+
+std::string AddressOf(const gemfinal::Owner& owner)
+{
+    return EncodeDestination(WitnessUnknown{static_cast<unsigned int>(owner.WitnessVersion()), std::vector<unsigned char>(owner.key.begin(), owner.key.end())});
+}
+
+/** Before the vault rules begin, GEM locked for a vault would have no lock at all. */
+void CheckVaults(const ChainstateManager& chainman, const gemfinal::Owner& a, const gemfinal::Owner& b = {}) EXCLUSIVE_LOCKS_REQUIRED(::cs_main)
+{
+    if ((a.vault || b.vault) && chainman.ActiveChain().Height() + 1 < chainman.GetConsensus().nVaultHeight) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "Vault addresses do not work on this network yet");
+    }
 }
 
 gemfinal::Id ParseId(const UniValue& value, const std::string& name)
@@ -71,6 +82,7 @@ gemfinal::Ledger TipLedger(const ChainstateManager& chainman) EXCLUSIVE_LOCKS_RE
     gemfinal::Ledger empty;
     empty.SetStartTickets(chainman.GetConsensus().nFinalityStartTickets);
     empty.SetOpenBondHeight(chainman.GetConsensus().nOpenBondHeight);
+    empty.SetVaultHeight(chainman.GetConsensus().nVaultHeight);
     return empty;
 }
 
@@ -248,9 +260,8 @@ static RPCMethod getvalidator()
             const CScript lock{gemfinal::LockOutput(script_end, v->owner)};
             o.pushKV("id", id.GetHex());
             o.pushKV("name", ledger.NameOf(id));
-            o.pushKV("owner", EncodeDestination(WitnessUnknown{2, std::vector<unsigned char>(v->owner.begin(), v->owner.end())}));
-            const uint256& payee{v->open ? v->payee : v->owner};
-            o.pushKV("rewardaddress", EncodeDestination(WitnessUnknown{2, std::vector<unsigned char>(payee.begin(), payee.end())}));
+            o.pushKV("owner", AddressOf(v->owner));
+            o.pushKV("rewardaddress", AddressOf(v->open ? v->payee : v->owner));
             o.pushKV("bond", ValueFromAmount(v->bond));
             o.pushKV("bondweight", gemfinal::Ledger::BondWeight(*v));
             o.pushKV("weight", gemfinal::Ledger::BondWeight(*v) + v->delegated);
@@ -337,7 +348,7 @@ static RPCMethod listtickets()
     return RPCMethod{
         "listtickets",
         "The tickets of one owner, with the reward each has earned so far.\n",
-        {{"owner", RPCArg::Type::STR, RPCArg::Optional::NO, "The owner's address (gem1z...)"}},
+        {{"owner", RPCArg::Type::STR, RPCArg::Optional::NO, "The owner's address (gem1z... or gem2z...)"}},
         RPCResult{RPCResult::Type::ARR, "", "", {{RPCResult::Type::OBJ, "", "", {
             {RPCResult::Type::STR_HEX, "id", "The ticket"},
             {RPCResult::Type::STR_AMOUNT, "amount", "GEM locked"},
@@ -350,18 +361,18 @@ static RPCMethod listtickets()
             {RPCResult::Type::STR_AMOUNT, "reward", "Earned so far, paid when it is spent after its end"},
             {RPCResult::Type::STR_HEX, "txid", /*optional=*/true, "Transaction that holds the locked GEM"},
             {RPCResult::Type::NUM, "vout", /*optional=*/true, "Its place among the outputs"},
-            {RPCResult::Type::STR_HEX, "script", "The script behind the lock, which spending it shows"},
+            {RPCResult::Type::STR_HEX, "script", "The script behind the lock, which spending it shows; for a vault the 4 bytes of \"end\""},
         }}}},
         RPCExamples{HelpExampleCli("listtickets", "\"gem1z...\"")},
         [](const RPCMethod& self, const JSONRPCRequest& request) -> UniValue {
-            const uint256 owner{OwnerOf(request.params[0])};
+            const gemfinal::Owner owner{OwnerOf(request.params[0])};
             ChainstateManager& chainman{EnsureAnyChainman(request.context)};
             LOCK(cs_main);
             const gemfinal::Ledger ledger{TipLedger(chainman)};
             UniValue r(UniValue::VARR);
             std::map<int, CBlock> blocks; // the ledger names a ticket by its output id: find the output in its block
             for (const auto& [id, t] : ledger.Tickets()) {
-                if (t.owner != owner || t.released) continue;
+                if (!(t.owner == owner) || t.released) continue;
                 const CScript lock{gemfinal::LockOutput(t.end, t.owner)};
                 std::optional<COutPoint> where;
                 if (const CBlockIndex* index{chainman.ActiveChain()[t.height]}) {
@@ -412,11 +423,11 @@ static RPCMethod maketicket()
             {"amount", RPCArg::Type::AMOUNT, RPCArg::Optional::NO, "GEM to lock: a whole number of tickets of 100 GEM"},
             {"lock", RPCArg::Type::STR, RPCArg::Optional::NO, "7d, 30d, 3m or 6m"},
             {"validator", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "The validator's id, from listvalidators"},
-            {"owner", RPCArg::Type::STR, RPCArg::Optional::NO, "The owner's address (gem1z...): only its key can spend the ticket"},
+            {"owner", RPCArg::Type::STR, RPCArg::Optional::NO, "The owner's address (gem1z..., or gem2z... for a vault): only its key can spend the ticket"},
             {"vout", RPCArg::Type::NUM, RPCArg::Default{0}, "The place of the locked GEM among the transaction's outputs"},
         },
         RPCResult{RPCResult::Type::OBJ, "", "", {
-            {RPCResult::Type::STR_HEX, "lock", "Output script of the locked GEM (witness version 3)"},
+            {RPCResult::Type::STR_HEX, "lock", "Output script of the locked GEM (witness version 3, or 6 for a vault)"},
             {RPCResult::Type::STR_HEX, "script", "The script behind it, which spending it after its end shows"},
             {RPCResult::Type::STR_HEX, "record", "Output script of the record (OP_RETURN, 0 GEM)"},
             {RPCResult::Type::NUM, "end", "Height from which the GEM can be spent again"},
@@ -427,7 +438,7 @@ static RPCMethod maketicket()
             if (amount <= 0 || amount % gemfinal::TICKET_PRICE != 0) throw JSONRPCError(RPC_INVALID_PARAMETER, "The amount must be a whole number of tickets of 100 GEM");
             const gemfinal::Lock lock{ParseLock(request.params[1])};
             const gemfinal::Id validator{ParseId(request.params[2], "validator")};
-            const uint256 owner{OwnerOf(request.params[3])};
+            const gemfinal::Owner owner{OwnerOf(request.params[3])};
             const int vout{request.params[4].isNull() ? 0 : request.params[4].getInt<int>()};
             if (vout < 0 || vout > 255) throw JSONRPCError(RPC_INVALID_PARAMETER, "vout must be 0 to 255");
             ChainstateManager& chainman{EnsureAnyChainman(request.context)};
@@ -435,6 +446,7 @@ static RPCMethod maketicket()
             const gemfinal::Ledger ledger{TipLedger(chainman)};
             const gemfinal::Validator* v{ledger.GetValidator(validator)};
             if (!v || v->removed || v->released) throw JSONRPCError(RPC_INVALID_PARAMETER, "There is no such validator");
+            CheckVaults(chainman, owner);
             // The ticket goes into the next block or soon after; the rules take an end between the lock
             // time and one day more after its block, so it may wait up to 20 hours to be mined.
             const int end{chainman.ActiveChain().Height() + 1 + gemfinal::LOCK_BLOCKS[static_cast<int>(lock)] + 240};
@@ -463,16 +475,16 @@ static RPCMethod makebond()
         {
             {"amount", RPCArg::Type::AMOUNT, RPCArg::Optional::NO, "GEM of the bond, a whole number of 100 GEM"},
             {"commission", RPCArg::Type::NUM, RPCArg::Optional::NO, "Percent of the delegators' reward the validator keeps, 0 to 10"},
-            {"owner", RPCArg::Type::STR, RPCArg::Optional::NO, "The address (gem1z...) whose key can redeem and spend the bond"},
+            {"owner", RPCArg::Type::STR, RPCArg::Optional::NO, "The address (gem1z..., or gem2z... for a vault) whose key can redeem and spend the bond"},
             {"seed", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "The validator key's 32-byte seed (from createmldsakey)"},
             {"days", RPCArg::Type::NUM, RPCArg::Default{30}, "Days the bond is locked: 30, 180 or 365"},
             {"vout", RPCArg::Type::NUM, RPCArg::Default{0}, "The place of the bond among the transaction's outputs"},
             {"renew", RPCArg::Type::BOOL, RPCArg::Default{true}, "Lock it again for the same time at the end"},
-            {"reward", RPCArg::Type::STR, RPCArg::DefaultHint{"the owner's address"}, "The address (gem1z...) that gets the validator's reward every day"},
+            {"reward", RPCArg::Type::STR, RPCArg::DefaultHint{"the owner's address"}, "The address (gem1z... or gem2z...) that gets the validator's reward every day"},
         },
         RPCResult{RPCResult::Type::OBJ, "", "", {
             {RPCResult::Type::STR_HEX, "id", "The validator's id, which tickets name"},
-            {RPCResult::Type::STR_HEX, "lock", "Output script of the bond (witness version 3)"},
+            {RPCResult::Type::STR_HEX, "lock", "Output script of the bond (witness version 3, or 6 for a vault)"},
             {RPCResult::Type::STR_HEX, "script", "The script behind it"},
             {RPCResult::Type::STR_HEX, "record", "Output script of the record (OP_RETURN, 0 GEM)"},
         }},
@@ -483,8 +495,8 @@ static RPCMethod makebond()
             const double percent{request.params[1].get_real()};
             const int commission{static_cast<int>(percent * 100 + 0.5)};
             if (percent < 0 || commission > gemfinal::MAX_COMMISSION_BP) throw JSONRPCError(RPC_INVALID_PARAMETER, "The commission is 0 to 10 percent");
-            const uint256 owner{OwnerOf(request.params[2])};
-            const uint256 payee{request.params[7].isNull() ? owner : OwnerOf(request.params[7])};
+            const gemfinal::Owner owner{OwnerOf(request.params[2])};
+            const gemfinal::Owner payee{request.params[7].isNull() ? owner : OwnerOf(request.params[7])};
             const ValidatorKey key{request.params[3]};
             const int days{request.params[4].isNull() ? 30 : request.params[4].getInt<int>()};
             const auto place{std::find(gemfinal::BOND_DAYS.begin(), gemfinal::BOND_DAYS.end(), days)};
@@ -500,6 +512,7 @@ static RPCMethod makebond()
             if (const auto* v = ledger.GetValidator(id); v && !v->released) throw JSONRPCError(RPC_INVALID_PARAMETER, "This key already has a bond");
             if (ledger.IsBarred(id)) throw JSONRPCError(RPC_INVALID_PARAMETER, "This key signed two blocks at once and can never have a bond again");
             if (const int from{chainman.GetConsensus().nOpenBondHeight}; chainman.ActiveChain().Height() + 1 < from) throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf("New bonds can be made from block %d", from));
+            CheckVaults(chainman, owner, payee);
             const auto sig{key.Sign(gemfinal::OpenBondMessage(owner, payee, commission, period, renew))};
             UniValue r(UniValue::VOBJ);
             r.pushKV("id", id.GetHex());

@@ -99,6 +99,21 @@ class BondOrder(o: JSONObject) {
         /** For the small fees of signing, as ValidatorService.FeeMoney. */
         const val FEES = 10 * Amount.COIN
 
+        /** Whether the record of a bond (Core/BondCheck.cs) names this owner, and this reward address with its kind. */
+        fun names(script: ByteArray, owner: ByteArray, reward: ByteArray, vault: Boolean): Boolean {
+            val all = java.io.ByteArrayOutputStream(); var at = 1
+            fun next(): Int = if (at < script.size) script[at++].toInt() and 0xff else -1
+            while (at < script.size) {
+                var size = next()
+                if (size == 0x4c) size = next() else if (size == 0x4d) { val low = next(); size = low or (next() shl 8) } else if (size > 75) return false
+                if (size < 0 || size > script.size - at) return false
+                all.write(script, at, size); at += size
+            }
+            val r = all.toByteArray()
+            return r.size > 74 && r.copyOf(4).contentEquals("GEMS".toByteArray()) && r[4] == 7.toByte() && (r[8].toInt() and 0xc0) == (if (vault) 0x40 else 0) &&
+                r.copyOfRange(10, 42).contentEquals(owner) && r.copyOfRange(42, 74).contentEquals(reward)
+        }
+
         /** The output that only the owner can spend again (src/bitgem/finality/chain.cpp LockOutput, an open bond). */
         fun lockScript(owner: ByteArray): ByteArray {
             val script = byteArrayOf(0x00, 0xb1.toByte(), 0x75, 0x76, 0xa8.toByte(), 0x20) + owner + byteArrayOf(0x88.toByte(), 0xac.toByte())

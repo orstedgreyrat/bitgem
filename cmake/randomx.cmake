@@ -2,7 +2,8 @@
 # Distributed under the MIT software license, see the accompanying
 # file COPYING or https://opensource.org/license/mit/.
 
-# RandomX 2.0.1 (BSD 3-Clause), unchanged, https://github.com/tevador/RandomX
+# RandomX 2.0.1 (BSD 3-Clause), https://github.com/tevador/RandomX
+# One change: src/allocator.cpp asks Linux for large pages. The hashes are the same.
 function(add_randomx subdir)
   set(BUILD_SHARED_LIBS OFF)
   # Its own minimum CMake version would otherwise ignore our MSVC runtime.

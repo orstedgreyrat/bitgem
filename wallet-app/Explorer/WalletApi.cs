@@ -28,7 +28,7 @@ public static class WalletApi
         {
             var list = (ask.Addresses ?? []).Select(a => a.Trim().ToLowerInvariant()).Distinct().ToList();
             if (list.Count == 0 || list.Count > MaxAddresses) return Results.BadRequest(new { error = $"Ask for 1 to {MaxAddresses} addresses" });
-            foreach (var a in list) { try { Bech32m.Decode(a, x.Net); } catch (WalletException e) { return Results.BadRequest(new { error = $"{a}: {e.Message}" }); } }
+            foreach (var a in list) { try { Bech32m.Read(a, x.Net); } catch (WalletException e) { return Results.BadRequest(new { error = $"{a}: {e.Message}" }); } }
             var own = list.ToHashSet();
             var (coins, txs, used) = x.Index.Wallet(list);
             var waiting = x.WaitingTxs;

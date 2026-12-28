@@ -457,7 +457,7 @@ Block ContractBlock(const CBlockIndex* prev, const Consensus::Params& params)
     return b;
 }
 
-std::string FillBlock(Accounts& accounts, CBlock& block, const CBlockIndex* prev, const CCoinsViewCache& coins, const Consensus::Params& params, const std::vector<std::pair<uint256, CAmount>>& payouts)
+std::string FillBlock(Accounts& accounts, CBlock& block, const CBlockIndex* prev, const CCoinsViewCache& coins, const Consensus::Params& params, const std::vector<std::pair<gemfinal::Owner, CAmount>>& payouts)
 {
     if (accounts.best != prev->GetBlockHash()) return "the account state does not belong to the block before";
     if (block.vtx.size() > 1 && IsSettlement(*block.vtx[1])) block.vtx.erase(block.vtx.begin() + 1);

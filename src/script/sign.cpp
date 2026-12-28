@@ -657,6 +657,8 @@ static bool SignStep(const SigningProvider& provider, const BaseSignatureCreator
     case TxoutType::WITNESS_UNKNOWN:
     case TxoutType::WITNESS_V2_MLDSA: // signed by Bitgem code, not by the Bitcoin signing provider
     case TxoutType::WITNESS_V3_MLDSA_SCRIPT:
+    case TxoutType::WITNESS_V5_VAULT:
+    case TxoutType::WITNESS_V6_VAULT_LOCK:
         return false;
     case TxoutType::PUBKEY:
         if (!CreateSig(creator, sigdata, provider, sig, CPubKey(vSolutions[0]), scriptPubKey, sigversion)) return false;

@@ -90,7 +90,44 @@ public sealed class Explorer(Node node, Network net) : IDisposable
     public async Task RefreshAsync(bool sample = true)
     {
         await Index.SyncAsync(node, _stop.Token);
+        Net.Reached(Index.Height);
         await MempoolAsync(sample);
+        if (_validatorsAt != Index.Height) await ValidatorsAsync();
+    }
+
+    private int _validatorsAt = -1;
+    /// <summary>The validators by the address that gets their reward, which is also the one of their pool's fee. Those that left stay while this runs.</summary>
+    private readonly Dictionary<string, (string Id, string Name)> _payees = [];
+
+    private async Task ValidatorsAsync()
+    {
+        int height = Index.Height;
+        try
+        {
+            foreach (var v in (await node.CallAsync("listvalidators", null, _stop.Token)).EnumerateArray())
+            {
+                string id = v.GetProperty("id").GetString()!, name = v.GetProperty("name").GetString() ?? "";
+                string? to; lock (_lock) to = _payees.FirstOrDefault(p => p.Value.Id == id).Key;
+                // The reward address never changes, the name can.
+                to ??= (await node.CallAsync("getvalidator", null, _stop.Token, id)).TryGetProperty("rewardaddress", out var a) ? a.GetString() : null;
+                if (to is not null) lock (_lock) _payees[to] = (id, name);
+            }
+        }
+        catch (RpcException) { } // a node without validators
+        _validatorsAt = height;
+    }
+
+    /// <summary>
+    /// The validator whose pool found a block, or null: the open pool, a pool without a fee, or no pool. The last payment of
+    /// such a pool is its fee (Core/Pool.cs Payments): whole percents of the block, to the validator's reward address.
+    /// </summary>
+    public (string Id, string Name)? PoolOf(BlockInfo b)
+    {
+        if (!b.Pool) return null;
+        var (to, fee) = b.Paid[^1];
+        long part = b.Paid.Sum(p => p.Value) / 100;
+        if (part == 0 || fee % part != 0 || fee / part is < 1 or > PoolOffer.MaxFee) return null;
+        lock (_lock) return _payees.TryGetValue(to, out var v) ? v : null;
     }
 
     private async Task MempoolAsync(bool sample)

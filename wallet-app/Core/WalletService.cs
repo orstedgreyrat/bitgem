@@ -11,6 +11,12 @@ public enum ActivityKind { Received, Sent, Mined }
 public sealed record Activity(ActivityKind Kind, string TxId, string Address, long Value, long Fee, DateTimeOffset Time, int Confirmations, bool Maturing, bool Failed, int Block, string? OtherWallet);
 /// <summary>An address of a wallet and the coins on it, mined coins that are not ready included.</summary>
 public sealed record AddressCoins(string Address, long Value, bool Used);
+/// <summary>An address of a wallet as an account: its coins to use now, those of a mined block that wait, and payments to it that are not in a block yet.
+/// A vault (gem2z...) pays only when it is chosen itself.</summary>
+public sealed record Account(string Address, string Name, long Available, long Maturing, long Pending, bool Vault = false)
+{
+    public long Total => Available + Maturing;
+}
 public sealed record ChainStatus(int Blocks, int Headers, double Progress, bool Syncing, int Peers, long DiskBytes);
 /// <summary>A payment that is ready to sign. <paramref name="Fee"/> is part of what leaves the wallet.</summary>
 public sealed record Payment(string Address, long Value, long Fee, IReadOnlyList<TxInput> Inputs, IReadOnlyList<TxOutput> Outputs, bool UsesChange, uint LockTime = 0)
@@ -34,12 +40,25 @@ public sealed class OpenWallet(WalletInfo info)
     /// <summary>Blocks until the next mined coins can be used; 0: none wait.</summary>
     public int NextReady(Network net) => Activity.Where(a => a.Maturing).Select(a => Math.Max(1, net.Maturity + 1 - a.Confirmations)).DefaultIfEmpty(0).Min();
     public IReadOnlyList<Activity> Activity = [];
+    /// <summary>The addresses with coins and those that the person made, the first address of the wallet always.</summary>
+    public IReadOnlyList<Account> Accounts = [];
+    /// <summary>What all accounts can pay together: the vault stays closed.</summary>
+    public long Together => Available - Accounts.Where(a => a.Vault).Sum(a => a.Available);
+    /// <summary>The address of the vault, or empty.</summary>
+    public string VaultAddress => Addresses[VaultChain].Count > 0 ? Addresses[VaultChain][0] : "";
+    public string? NameOf(string address) => Own.ContainsKey(address) ? info.Accounts.FirstOrDefault(a => a.Address == address)?.Name : null;
+    /// <summary>For own payments that pay an own address: the addresses that they came from.</summary>
+    internal readonly Dictionary<string, HashSet<string>> Sources = [];
+    /// <summary>For the same payments: how much each own address lost or got.</summary>
+    internal readonly Dictionary<string, Dictionary<string, long>> Changes = [];
     /// <summary>True while the node looks through old blocks for coins of a restored wallet.</summary>
     public bool Searching = true;
     public string? Problem;
-    /// <summary>Address to chain and number.</summary>
+    /// <summary>Address to chain and number. Chain 2 is the vault.</summary>
     internal readonly Dictionary<string, (uint Chain, uint Index)> Own = [];
-    internal readonly List<string>[] Addresses = [[], []];
+    internal const int VaultChain = 2;
+    internal readonly List<string>[] Addresses = [[], [], []];
+    internal bool IsVault(string address) => Own.TryGetValue(address, out var o) && o.Chain == VaultChain;
     public bool Ready { get; internal set; }
     internal int Watching;
     internal Task? Preparing;
@@ -69,6 +88,8 @@ public sealed class OpenWallet(WalletInfo info)
     public Dictionary<string, string> NetProblems { get; } = [];
     /// <summary>The validators that this wallet can have, by their number: made from its secret when they are first needed.</summary>
     internal IReadOnlyList<(string Id, string Payer)>? Validators;
+    /// <summary>It never changes: the first account, the owner of the tickets and of the contract account.</summary>
+    public string FirstAddress => !info.HasGem ? "" : Addresses[0][0];
     public string ReceiveAddress => !info.HasGem ? "" : Addresses[0][info.SingleKey ? 0 : (int)info.NextReceive];
 }
 
@@ -77,7 +98,7 @@ public sealed class WalletService(Vault vault, Node node, Network net)
 {
     /// <summary>Addresses watched past the last used one. A restore finds coins if fewer than this many in a row are unused.</summary>
     public const int Ahead = 100;
-    private const int MaxUnused = 50, MaxInputs = 90;
+    private const int MaxUnused = 50, MaxInputs = 90, MaxVaultInputs = 33; // nodes pass on 400,000 weight units
     private const long MinChange = 1000;
     private readonly SemaphoreSlim _lock = new(1);
     public List<OpenWallet> Wallets { get; } = [];
@@ -91,6 +112,7 @@ public sealed class WalletService(Vault vault, Node node, Network net)
         {
             Derive(w, 0, (int)info.NextReceive + Ahead);
             Derive(w, 1, (int)info.NextChange + Ahead);
+            OpenVault(w);
         }
         else w.Searching = false;
         using (var keys = vault.Keys(info))
@@ -107,6 +129,20 @@ public sealed class WalletService(Vault vault, Node node, Network net)
         foreach (var (id, v) in info.Seen) w.Coins[id] = v;
         Wallets.Add(w);
         return w;
+    }
+
+    /// <summary>Gives the wallet its vault, as soon as the network has vaults: at the start, or while the app runs.</summary>
+    private void OpenVault(OpenWallet w)
+    {
+        var info = w.Info;
+        if (!net.Vaults || info.SingleKey || !info.HasGem || w.Addresses[OpenWallet.VaultChain].Count > 0) return;
+        if (!Bech32m.IsVault(info.VaultAddress, net))
+        {
+            using (var keys = vault.Keys(info)) info.VaultAddress = keys.VaultAddress(0, net);
+            try { vault.Save(); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { } // it is made again the next time
+        }
+        w.Own[info.VaultAddress] = (OpenWallet.VaultChain, 0);
+        w.Addresses[OpenWallet.VaultChain].Add(info.VaultAddress);
     }
 
     private void Derive(OpenWallet w, uint chain, int count)
@@ -178,7 +214,7 @@ public sealed class WalletService(Vault vault, Node node, Network net)
         {
             if (!t.TryGetProperty("address", out var a) || !w.Own.TryGetValue(a.GetString()!, out var own)) continue;
             w.Used.Add(a.GetString()!);
-            if (w.Info.SingleKey) continue;
+            if (w.Info.SingleKey || own.Chain == OpenWallet.VaultChain) continue;
             if (own.Chain == 0) receive = Math.Max(receive, own.Index + 1); else change = Math.Max(change, own.Index + 1);
         }
         if (receive != w.Info.NextReceive || change != w.Info.NextChange)
@@ -202,6 +238,7 @@ public sealed class WalletService(Vault vault, Node node, Network net)
         {
             var c = await node.CallAsync("getblockchaininfo", null, stop);
             var blocks = c.GetProperty("blocks").GetInt32();
+            net.Reached(blocks);
             if (blocks > 0 && blocks != _rewardAt) { Reward = (await node.CallAsync("getblockstats", null, stop, blocks, new[] { "subsidy" })).GetProperty("subsidy").GetInt64(); _rewardAt = blocks; }
             var headers = c.GetProperty("headers").GetInt32();
             Status = new(blocks, headers, c.GetProperty("verificationprogress").GetDouble(), !net.Practice && (c.GetProperty("initialblockdownload").GetBoolean() || headers > blocks),
@@ -210,6 +247,7 @@ public sealed class WalletService(Vault vault, Node node, Network net)
             {
                 try
                 {
+                    OpenVault(w);
                     if (!w.Ready)
                     {
                         // Looking through all old blocks can take hours. The other wallets do not wait for it.
@@ -221,6 +259,7 @@ public sealed class WalletService(Vault vault, Node node, Network net)
                     if (w.Own.Count != w.Watching) await WatchAsync(w, await WatchedAsync(w.Info.Id, stop), stop);
                     var b = (await node.CallAsync("getbalances", w.Info.Id, stop)).GetProperty("mine");
                     (w.Available, w.Pending, w.Maturing) = (Gem(b, "trusted"), Gem(b, "untrusted_pending"), Gem(b, "immature"));
+                    w.Accounts = await AccountsAsync(w, stop);
                     w.Activity = await ActivityAsync(w, stop);
                     w.Problem = null;
                 }
@@ -232,11 +271,171 @@ public sealed class WalletService(Vault vault, Node node, Network net)
 
     private static long Gem(JsonElement e, string name) => Amount.FromGem(e.GetProperty(name).GetDecimal());
 
+    /// <summary>Reads what is on each address. An address that has coins for the first time gets a name: Account 2, Account 3...</summary>
+    private async Task<IReadOnlyList<Account>> AccountsAsync(OpenWallet w, CancellationToken stop)
+    {
+        async Task<JsonElement> Coins(bool immature) => await node.CallAsync("listunspent", w.Info.Id, stop, 0, 9999999, (object)Array.Empty<string>(), true, new { include_immature_coinbase = immature });
+        var coins = new Dictionary<string, (long Ready, long All, long Pending)>();
+        foreach (var immature in new[] { false, true })
+            foreach (var c in (await Coins(immature)).EnumerateArray())
+            {
+                if (!c.TryGetProperty("address", out var at) || at.GetString() is not { } a || !w.Own.ContainsKey(a)) continue;
+                var (value, v) = (Gem(c, "amount"), coins.GetValueOrDefault(a));
+                if (!c.GetProperty("safe").GetBoolean()) { if (!immature) v.Pending += value; }
+                else if (immature) v.All += value;
+                else v.Ready += value;
+                coins[a] = v;
+            }
+        var known = w.Info.Accounts;
+        var first = StakeOwner(w);
+        var fresh = coins.Keys.Append(first).Distinct().Where(a => known.All(k => k.Address != a)).OrderBy(a => w.Own[a]).ToList();
+        foreach (var a in fresh) known.Add(new() { Address = a, Name = w.IsVault(a) ? VaultName(w) : FreeName(w) });
+        if (fresh.Count > 0) vault.Save();
+        return [.. known.Where(k => w.Own.ContainsKey(k.Address) && (k.Kept || k.Address == first || coins.ContainsKey(k.Address)))
+            .Select(k => { var v = coins.GetValueOrDefault(k.Address); return new Account(k.Address, k.Name, v.Ready, Math.Max(0, v.All - v.Ready), v.Pending, w.IsVault(k.Address)); })];
+    }
+
+    private static string VaultName(OpenWallet w)
+    {
+        for (int n = 1; ; n++) if ((n == 1 ? "Vault" : $"Vault {n}") is var name && w.Info.Accounts.All(a => !a.Name.Equals(name, StringComparison.OrdinalIgnoreCase))) return name;
+    }
+
+    /// <summary>Whether the wallet can have a vault and does not show it yet.</summary>
+    public bool CanAddVault(OpenWallet w) => w.VaultAddress.Length > 0 && w.Accounts.All(a => !a.Vault);
+
+    /// <summary>Shows the wallet's vault, also while it is empty. It has one, from the same recovery words.</summary>
+    public Account AddVault(OpenWallet w, string name)
+    {
+        if (!CanAddVault(w)) throw new WalletException("This wallet has no new vault.");
+        var known = w.Info.Accounts.FirstOrDefault(a => a.Address == w.VaultAddress);
+        name = name.Trim().Length == 0 ? known?.Name ?? VaultName(w) : AccountName(w, name, w.VaultAddress);
+        if (known is null) w.Info.Accounts.Add(known = new() { Address = w.VaultAddress });
+        (known.Name, known.Kept) = (name, true);
+        var account = new Account(w.VaultAddress, name, 0, 0, 0, true);
+        w.Accounts = [.. w.Accounts, account];
+        vault.Save();
+        return account;
+    }
+
+    private static string FreeName(OpenWallet w)
+    {
+        int n = w.Info.Accounts.Count(a => w.Own.ContainsKey(a.Address) && !w.IsVault(a.Address)) + 1;
+        while (w.Info.Accounts.Any(a => a.Name.Equals($"Account {n}", StringComparison.OrdinalIgnoreCase))) n++;
+        return $"Account {n}";
+    }
+
+    /// <summary>Checks the name of an account. An empty one becomes the next free "Account n".</summary>
+    private static string AccountName(OpenWallet w, string name, string? address)
+    {
+        name = name.Trim();
+        if (name.Length == 0) return address is null ? FreeName(w) : throw new WalletException("Give the account a name.");
+        if (name.Length > 24) throw new WalletException("A name can have at most 24 characters.");
+        if (w.Info.Accounts.Any(a => a.Address != address && w.Own.ContainsKey(a.Address) && a.Name.Equals(name, StringComparison.OrdinalIgnoreCase))) throw new WalletException($"There is already an account with the name {name}.");
+        return name;
+    }
+
+    /// <summary>A new address of the wallet, as an account of its own. The recovery words bring it back like every other address.</summary>
+    public Account NewAccount(OpenWallet w, string name)
+    {
+        name = AccountName(w, name, null);
+        // One that was shown before and has no name yet is as good as new.
+        while (w.Used.Contains(w.ReceiveAddress) || w.Info.Accounts.Any(a => a.Address == w.ReceiveAddress) || w.Info.SingleKey) NextAddress(w);
+        var account = new Account(w.ReceiveAddress, name, 0, 0, 0);
+        w.Info.Accounts.Add(new() { Address = account.Address, Name = name, Kept = true });
+        w.Accounts = [.. w.Accounts, account];
+        vault.Save();
+        return account;
+    }
+
+    public void RenameAccount(OpenWallet w, string address, string name)
+    {
+        name = AccountName(w, name, address);
+        var a = w.Info.Accounts.First(a => a.Address == address);
+        (a.Name, a.Kept) = (name, true);
+        w.Accounts = [.. w.Accounts.Select(x => x.Address == address ? x with { Name = name } : x)];
+        vault.Save();
+    }
+
+    /// <summary>The addresses that an own payment took its coins from.</summary>
+    private async Task<HashSet<string>> SourcesAsync(OpenWallet w, string txid, CancellationToken stop)
+    {
+        if (w.Sources.TryGetValue(txid, out var known)) return known;
+        async Task<JsonElement> Read(string id) => (await node.CallAsync("gettransaction", w.Info.Id, stop, id, true, true)).GetProperty("decoded");
+        var from = new HashSet<string>();
+        var before = new Dictionary<string, JsonElement>();
+        var change = new Dictionary<string, long>();
+        void Count(JsonElement o, int sign)
+        {
+            if (o.GetProperty("scriptPubKey").TryGetProperty("address", out var at) && at.GetString() is { } own && w.Own.ContainsKey(own)) change[own] = change.GetValueOrDefault(own) + sign * Gem(o, "value");
+        }
+        var paid = await Read(txid);
+        foreach (var o in paid.GetProperty("vout").EnumerateArray()) Count(o, 1);
+        foreach (var i in paid.GetProperty("vin").EnumerateArray())
+        {
+            if (!i.TryGetProperty("txid", out var p)) continue;
+            var id = p.GetString()!;
+            // The bond's fee money, for one, is not of this wallet's addresses.
+            try { if (!before.ContainsKey(id)) before[id] = await Read(id); } catch (RpcException) { continue; }
+            var spent = before[id].GetProperty("vout")[i.GetProperty("vout").GetInt32()];
+            if (spent.GetProperty("scriptPubKey").TryGetProperty("address", out var a)) from.Add(a.GetString()!);
+            Count(spent, -1);
+        }
+        w.Changes[txid] = change;
+        return w.Sources[txid] = from;
+    }
+
+    /// <summary>The activity of one account: what it got, and the payments that took coins from it.</summary>
+    public async Task<IReadOnlyList<Activity>> ActivityOfAsync(OpenWallet w, string address, CancellationToken stop = default)
+    {
+        var result = new List<Activity>();
+        foreach (var a in w.Activity)
+            if (a.Kind != ActivityKind.Sent ? a.Address == address : (await SourcesAsync(w, a.TxId, stop)).Contains(address)) result.Add(a);
+        return result;
+    }
+
+    /// <summary>What each transaction added to or took from an account, or from the whole wallet, the newest first. Together with the balance now it gives the balance at any time.</summary>
+    public async Task<IReadOnlyList<(DateTimeOffset Time, long Value)>> ChangesAsync(OpenWallet w, string? address, CancellationToken stop = default)
+    {
+        var result = new List<(DateTimeOffset, long)>();
+        foreach (var t in w.Activity.Where(a => !a.Failed).GroupBy(a => a.TxId))
+        {
+            long value;
+            if (t.Any(a => a.Kind == ActivityKind.Sent))
+            {
+                await SourcesAsync(w, t.Key, stop);
+                value = address is null ? w.Changes[t.Key].Values.Sum() : w.Changes[t.Key].GetValueOrDefault(address);
+            }
+            // A payment from somebody else counts from its first block on, like in the balance.
+            else value = t.Where(a => a.Confirmations > 0 && (address is null || a.Address == address)).Sum(a => a.Value);
+            if (value != 0) result.Add((t.First().Time, value));
+        }
+        return result;
+    }
+
     private async Task<IReadOnlyList<Activity>> ActivityAsync(OpenWallet w, CancellationToken stop)
     {
         var list = await node.CallAsync("listtransactions", w.Info.Id, stop, "*", 1000, 0);
         // A wallet with one address gets its change back on that address. That is not income.
         var spent = !w.Info.SingleKey ? [] : list.EnumerateArray().Where(t => t.GetProperty("category").GetString() == "send" && t.TryGetProperty("address", out var a) && !w.Own.ContainsKey(a.GetString()!)).Select(t => t.GetProperty("txid").GetString()!).ToHashSet();
+        // The same for a payment from one account: what comes back to an address that it came from is change, and so is what goes to an
+        // address of chain 1, unless the payment has no other receiver.
+        var back = new HashSet<(string, string)>();
+        if (!w.Info.SingleKey)
+        {
+            static string At(JsonElement t) => t.TryGetProperty("address", out var a) ? a.GetString()! : "";
+            foreach (var t in list.EnumerateArray().Where(t => t.GetProperty("category").GetString() == "send").GroupBy(t => t.GetProperty("txid").GetString()!))
+            {
+                var to = t.Select(At).Distinct().ToList();
+                bool Second(string a) => w.Own.TryGetValue(a, out var o) && o.Chain == 1;
+                if (to.Count < 2 || !to.Any(w.Own.ContainsKey)) continue;
+                // Almost every payment: to somebody else, with change on chain 1. Its coins need no look.
+                var from = to.All(a => Second(a) || !w.Own.ContainsKey(a)) && !to.All(Second) ? [] : await SourcesAsync(w, t.Key, stop);
+                var change = to.Where(a => from.Contains(a) || Second(a)).ToList();
+                if (change.Count == to.Count) change = [.. to.Where(from.Contains)];
+                if (change.Count == to.Count) continue;
+                foreach (var a in change) back.Add((t.Key, a));
+            }
+        }
         // A payment sent again with a higher fee conflicts with the first one. The first one is the one with the lower fee, or the one not in a block.
         var sends = list.EnumerateArray().Where(t => t.GetProperty("category").GetString() == "send")
             .GroupBy(t => t.GetProperty("txid").GetString()!).ToDictionary(g => g.Key, g => (Confirmations: g.First().GetProperty("confirmations").GetInt32(), Fee: g.First().TryGetProperty("fee", out var f) ? -f.GetDecimal() : 0));
@@ -251,7 +450,7 @@ public sealed class WalletService(Vault vault, Node node, Network net)
         foreach (var t in list.EnumerateArray())
         {
             var address = t.TryGetProperty("address", out var a) ? a.GetString()! : "";
-            if (w.Own.TryGetValue(address, out var own) && (own.Chain == 1 || spent.Contains(t.GetProperty("txid").GetString()!))) continue; // change
+            if (w.Own.ContainsKey(address) && (spent.Contains(t.GetProperty("txid").GetString()!) || back.Contains((t.GetProperty("txid").GetString()!, address)))) continue; // change
             var category = t.GetProperty("category").GetString();
             var confirmations = t.GetProperty("confirmations").GetInt32();
             // Sent again with a higher fee. Should the first one still get into a block, it is shown again.
@@ -261,7 +460,7 @@ public sealed class WalletService(Vault vault, Node node, Network net)
                 DateTimeOffset.FromUnixTimeSeconds(t.GetProperty("time").GetInt64()).ToLocalTime(), confirmations, category == "immature",
                 confirmations < 0 || category == "orphan" || t.TryGetProperty("abandoned", out var ab) && ab.GetBoolean(),
                 t.TryGetProperty("blockheight", out var h) ? h.GetInt32() : 0,
-                Wallets.FirstOrDefault(o => o != w && o.Own.ContainsKey(address))?.Info.Name));
+                Wallets.FirstOrDefault(o => o != w && o.Own.ContainsKey(address))?.Info.Name ?? (kind == ActivityKind.Sent ? w.NameOf(address) : null)));
         }
         result.Reverse();
         return result;
@@ -299,7 +498,7 @@ public sealed class WalletService(Vault vault, Node node, Network net)
     {
         var (chain, index) = w.Own[address];
         using var keys = vault.Keys(w.Info);
-        var seed = keys.Seed(chain, index);
+        var seed = chain == OpenWallet.VaultChain ? keys.VaultSeed(index) : keys.Seed(chain, index);
         try { return PrivateKey.Format(seed); }
         finally { CryptographicOperations.ZeroMemory(seed); }
     }
@@ -379,59 +578,67 @@ public sealed class WalletService(Vault vault, Node node, Network net)
         return Math.Min(rate, 1_000_000);
     }
 
-    /// <summary>Choose coins and the fee. A null value sends everything. The fee is chosen in ors per vbyte; without one the wallet's usual fee is used.</summary>
-    public async Task<Payment> PlanAsync(OpenWallet w, string address, long? value, double? chosen = null, bool self = false, string? first = null)
+    /// <summary>Choose coins and the fee. A null value sends everything. The fee is chosen in ors per vbyte; without one the wallet's usual fee is used.
+    /// <paramref name="spare"/> is the room, in inputs, that the caller needs for something else. With <paramref name="from"/> only coins of that address are used; without it those of all addresses but the vault. What is left goes back to the address that paid, so no new addresses come up.</summary>
+    public async Task<Payment> PlanAsync(OpenWallet w, string address, long? value, double? chosen = null, bool self = false, string? first = null, string? from = null, int spare = 0)
     {
-        var to = Bech32m.Decode(address, net);
+        var (to, toVault) = Bech32m.Read(address, net);
         if (!self && w.Info.SingleKey && w.Watches(address.Trim().ToLowerInvariant())) throw new WalletException("This is the address of this same wallet.");
+        if (!self && from is not null && from == address.Trim().ToLowerInvariant()) throw new WalletException("This is the address that pays. Choose another one.");
         if (!w.Ready) throw new WalletException("The wallet is still loading. Try again in a moment.");
+        var place = from is null ? "" : $" in {w.NameOf(from) ?? "this account"}";
         var coins = (await node.CallAsync("listunspent", w.Info.Id, default, 0)).EnumerateArray()
-            .Where(c => c.GetProperty("safe").GetBoolean() && w.Own.ContainsKey(c.GetProperty("address").GetString()!))
-            .Select(c => new TxInput(c.GetProperty("txid").GetString()!, c.GetProperty("vout").GetUInt32(), Gem(c, "amount"), Bech32m.Decode(c.GetProperty("address").GetString()!, net)))
+            .Where(c => c.GetProperty("safe").GetBoolean() && c.GetProperty("address").GetString()! is var at && w.Own.ContainsKey(at) && (from is null ? !w.IsVault(at) : at == from))
+            .Select(c => new TxInput(c.GetProperty("txid").GetString()!, c.GetProperty("vout").GetUInt32(), Gem(c, "amount"), Bech32m.Read(c.GetProperty("address").GetString()!, net) is var key ? key.Hash : [], Vault: key.Vault))
             .OrderByDescending(c => c.Value).ToList();
         // A coin of this address goes in before all others: the network asks for its key.
-        if (first is not null && coins.FindIndex(c => c.KeyHash.AsSpan().SequenceEqual(Bech32m.Decode(first, net))) is var own and >= 0) { var coin = coins[own]; coins.RemoveAt(own); coins.Insert(0, coin); }
+        if (first is not null && coins.FindIndex(c => c.KeyHash.AsSpan().SequenceEqual(Bech32m.Read(first, net).Hash)) is var own and >= 0) { var coin = coins[own]; coins.RemoveAt(own); coins.Insert(0, coin); }
         var rate = chosen is { } c ? (long)Math.Ceiling(CheckRate(c) * 1000) : await FeeRateAsync();
-        long Fee(int inputs, int outputs) => (Transaction.VirtualSize(inputs, outputs) * rate + 999) / 1000;
-        if (coins.Count == 0) throw new WalletException("There is nothing to send in this wallet yet.");
+        // They are all of the vault, or none is.
+        var vaults = from is not null && w.IsVault(from);
+        var most = vaults ? MaxVaultInputs - spare : MaxInputs;
+        long Fee(int inputs, int outputs) => ((vaults ? Transaction.VaultSize(inputs, outputs) : Transaction.VirtualSize(inputs, outputs)) * rate + 999) / 1000;
+        if (coins.Count == 0) throw new WalletException(from is null ? "There is nothing to send in this wallet yet." : $"There is nothing to send{place}.");
         if (value is null)
         {
-            var all = coins.Take(MaxInputs).ToList();
+            var all = coins.Take(most).ToList();
             var fee = Fee(all.Count, 1);
             var rest = all.Sum(c => c.Value) - fee;
             if (rest < MinChange) throw new WalletException("The balance is smaller than the network fee.");
-            return new(address.Trim(), rest, fee, all, [new(rest, to)], false);
+            return new(address.Trim(), rest, fee, all, [new(rest, to, Vault: toVault)], false);
         }
         if (value < MinChange) throw new WalletException($"The smallest payment is {Amount.Format(MinChange)} GEM.");
         long sum = 0;
-        for (int n = 1; n <= Math.Min(coins.Count, MaxInputs); n++)
+        for (int n = 1; n <= Math.Min(coins.Count, most); n++)
         {
             sum += coins[n - 1].Value;
             if (sum < value + Fee(n, 1)) continue;
             var inputs = coins.Take(n).ToList();
             var change = sum - value.Value - Fee(n, 2);
-            if (change < MinChange) return new(address.Trim(), value.Value, sum - value.Value, inputs, [new(value.Value, to)], false);
-            List<TxOutput> outputs = [new(value.Value, to), new(change, Bech32m.Decode(w.Info.SingleKey ? w.ReceiveAddress : w.Addresses[1][(int)w.Info.NextChange], net))];
+            if (change < MinChange) return new(address.Trim(), value.Value, sum - value.Value, inputs, [new(value.Value, to, Vault: toVault)], false);
+            List<TxOutput> outputs = [new(value.Value, to, Vault: toVault), new(change, inputs[0].KeyHash, Vault: inputs[0].Vault)];
             if (RandomNumberGenerator.GetInt32(2) == 1) outputs.Reverse(); // do not show which output is the change
-            return new(address.Trim(), value.Value, Fee(n, 2), inputs, outputs, !w.Info.SingleKey);
+            return new(address.Trim(), value.Value, Fee(n, 2), inputs, outputs, false);
         }
-        if (coins.Count > MaxInputs && coins.Sum(c => c.Value) > value) throw new WalletException("This payment needs too many small coins at once. Send it in smaller parts.");
-        throw new WalletException($"Not enough GEM. With the network fee this needs {Amount.Format(value.Value + Fee(coins.Count, 1))} GEM.");
+        if (coins.Count > most && coins.Sum(c => c.Value) > value) throw new WalletException("This payment needs too many small coins at once. Send it in smaller parts.");
+        throw new WalletException($"Not enough GEM{place}. With the network fee this needs {Amount.Format(value.Value + Fee(coins.Count, 1))} GEM.");
     }
 
     /// <summary>Sign and send. Returns the transaction id.</summary>
     public async Task<string> SendAsync(OpenWallet w, Payment p, string note)
     {
-        byte[] raw;
-        using (var keys = vault.Keys(w.Info))
+        byte[] Sign()
         {
-            raw = new Transaction(p.Inputs, p.Outputs, null, p.LockTime).Sign(i =>
+            using var keys = vault.Keys(w.Info);
+            return new Transaction(p.Inputs, p.Outputs, null, p.LockTime).Sign(i =>
             {
-                var from = Bech32m.Encode(net.Hrp, i.KeyHash);
-                if (w.Own.TryGetValue(from, out var own)) return keys.Seed(own.Chain, own.Index);
+                var from = i.AddressOn(net);
+                if (w.Own.TryGetValue(from, out var own)) return own.Chain == OpenWallet.VaultChain ? keys.VaultSeed(own.Index) : keys.Seed(own.Chain, own.Index);
                 return keys.ValidatorSeed(1, (uint)w.Validators!.Select(v => v.Payer).ToList().IndexOf(from));
             });
         }
+        // The signatures of a vault take a moment.
+        var raw = p.Inputs.Any(i => i.Vault) ? await Task.Run(Sign) : Sign();
         string id;
         try { id = (await node.CallAsync("sendrawtransaction", Convert.ToHexStringLower(raw))).GetString()!; }
         catch (RpcException e) { throw new WalletException($"The network did not accept the payment, and no coins were sent. ({e.Message})"); }
@@ -444,21 +651,25 @@ public sealed class WalletService(Vault vault, Node node, Network net)
 
     // ---------------------------------------------------------------- staking (docs/FINALITY.md)
 
-    /// <summary>The address whose key owns the wallet's tickets: its first one.</summary>
+    /// <summary>The address whose key owns tickets for which no account was chosen: the wallet's first one.</summary>
     public static string StakeOwner(OpenWallet w) => w.Info.SingleKey ? w.ReceiveAddress : w.Addresses[0][0];
 
     /// <summary>A payment that locks <paramref name="value"/> (whole tickets of 100 GEM) for <paramref name="lockName"/>
-    /// (7d, 30d, 3m or 6m), delegated to <paramref name="validator"/>. The GEM stay at the wallet's own key.</summary>
-    public async Task<Payment> PlanTicketAsync(OpenWallet w, long value, string lockName, string validator)
+    /// (7d, 30d, 3m or 6m), delegated to <paramref name="validator"/>. The GEM stay at the wallet's own key: with <paramref name="account"/> that account pays
+    /// and owns the ticket, without it the coins of all accounts are used and the first address owns it.</summary>
+    public async Task<Payment> PlanTicketAsync(OpenWallet w, long value, string lockName, string validator, string? account = null)
     {
+        if (account is not null && !w.Own.ContainsKey(account)) throw new WalletException("This account does not belong to the open wallet.");
         if (value <= 0 || value % (100 * Amount.Coin) != 0) throw new WalletException("Tickets are whole 100 GEM.");
-        var owner = StakeOwner(w);
+        var owner = account ?? StakeOwner(w);
         var made = await node.CallAsync("maketicket", value / (decimal)Amount.Coin, lockName, validator, owner, 0);
         // Planned as a payment to the owner of the GEM and the record's fee (about 110 vbytes); the
         // payment's output then becomes the ticket, and the record's fee goes to the miners.
         long extra = (110 * await FeeRateAsync() + 999) / 1000;
-        var p = await PlanAsync(w, owner, value + extra, self: true);
-        var ownerHash = Bech32m.Decode(owner, net);
+        var p = await PlanAsync(w, owner, value + extra, self: true, from: account);
+        var ownerKey = Bech32m.Read(owner, net);
+        BondCheck.Lock(Convert.FromHexString(made.GetProperty("lock").GetString()!), ownerKey, made.GetProperty("end").GetInt32());
+        var ownerHash = ownerKey.Hash;
         int payee = p.Outputs.ToList().FindIndex(o => o.Value == value + extra && o.KeyHash.AsSpan().SequenceEqual(ownerHash));
         List<TxOutput> outputs = [new(value, [], null, Convert.FromHexString(made.GetProperty("lock").GetString()!)), new(0, [], null, Convert.FromHexString(made.GetProperty("record").GetString()!))];
         outputs.AddRange(p.Outputs.Where((_, i) => i != payee));
@@ -466,17 +677,19 @@ public sealed class WalletService(Vault vault, Node node, Network net)
     }
 
     /// <summary>A ticket of the wallet, from the node's ledger.</summary>
-    public sealed record StakeTicket(string Id, long Amount, int Tickets, string Lock, int Height, int End, string Validator, bool Counting, long Reward, string? TxId, uint Vout, byte[] Script);
+    public sealed record StakeTicket(string Id, long Amount, int Tickets, string Lock, int Height, int End, string Validator, bool Counting, long Reward, string? TxId, uint Vout, byte[] Script, string Owner);
 
     public async Task<IReadOnlyList<StakeTicket>> TicketsAsync(OpenWallet w)
     {
         var list = new List<StakeTicket>();
-        foreach (var t in (await node.CallAsync("listtickets", StakeOwner(w))).EnumerateArray())
+        // Every address that ever had GEM can own tickets, also one whose GEM are all locked now.
+        foreach (var owner in w.Used.Concat(w.Info.Accounts.Select(a => a.Address)).Append(StakeOwner(w)).Append(w.VaultAddress).Where(w.Own.ContainsKey).Distinct().OrderBy(a => w.Own[a]).ToList())
+        foreach (var t in (await node.CallAsync("listtickets", owner)).EnumerateArray())
             list.Add(new(t.GetProperty("id").GetString()!, Gem(t, "amount"), t.GetProperty("tickets").GetInt32(), t.GetProperty("lock").GetString()!,
                 t.GetProperty("height").GetInt32(), t.GetProperty("end").GetInt32(), t.GetProperty("validator").GetString()!,
                 t.GetProperty("counting").GetBoolean(), Gem(t, "reward"),
                 t.TryGetProperty("txid", out var id) ? id.GetString() : null, t.TryGetProperty("vout", out var v) ? v.GetUInt32() : 0,
-                Convert.FromHexString(t.GetProperty("script").GetString()!)));
+                Convert.FromHexString(t.GetProperty("script").GetString()!), owner));
         return list;
     }
 
@@ -486,13 +699,13 @@ public sealed class WalletService(Vault vault, Node node, Network net)
     {
         if (t.TxId is null) throw new WalletException("The node could not find this ticket's transaction.");
         if (height < t.End) throw new WalletException($"This ticket is locked until block {t.End}.");
-        var owner = StakeOwner(w);
-        var ownerHash = Bech32m.Decode(owner, net);
+        var owner = t.Owner;
+        var (ownerHash, closed) = Bech32m.Read(owner, net);
         // One input with the script in its witness (about 12 vbytes more than an ordinary one), one output.
-        long fee = ((Transaction.VirtualSize(1, 1) + 12) * await FeeRateAsync() + 999) / 1000;
+        long fee = (((closed ? Transaction.VaultSize(1, 1) : Transaction.VirtualSize(1, 1)) + 12) * await FeeRateAsync() + 999) / 1000;
         long value = t.Amount + t.Reward - fee;
         if (value <= MinChange) throw new WalletException("This ticket is too small to pay the network fee.");
-        return new(owner, value, fee, [new TxInput(t.TxId, t.Vout, t.Amount, ownerHash, t.Script)], [new(value, ownerHash)], false, (uint)height);
+        return new(owner, value, fee, [new TxInput(t.TxId, t.Vout, t.Amount, ownerHash, t.Script, closed)], [new(value, ownerHash, Vault: closed)], false, (uint)height);
     }
 
     // ---------------------------------------------------------------- the wallet's validator (docs/FINALITY.md 12)
@@ -550,12 +763,12 @@ public sealed class WalletService(Vault vault, Node node, Network net)
         await SendAsync(w, plan, note);
         return number;
     }
-    public bool Signs(Payment plan, string owner) => plan.Inputs.Any(i => i.KeyHash.AsSpan().SequenceEqual(Bech32m.Decode(owner, net)));
+    public bool Signs(Payment plan, string owner) => plan.Inputs.Any(i => i.KeyHash.AsSpan().SequenceEqual(Bech32m.Read(owner, net).Hash));
 
     public async Task<(Payment Plan, uint Number)> PlanBondAsync(OpenWallet w, ValidatorRequest r)
     {
         var (owner, name) = (r.Address, r.Name);
-        try { Bech32m.Decode(r.RewardTo, net); } catch (WalletException e) { throw new WalletException("Reward address: " + e.Message); }
+        try { Bech32m.Read(r.RewardTo, net); } catch (WalletException e) { throw new WalletException("Reward address: " + e.Message); }
         if (!w.Own.ContainsKey(owner)) throw new WalletException("The validator address must be one of this wallet's own: only its key can redeem the bond.");
         if ((ValidatorService.NameProblem(name) ?? ValidatorService.GemProblem(r.Gem)) is { } wrong) throw new WalletException(wrong);
         if (await ValidatorAsync(w) is not null) throw new WalletException("This wallet is a validator already.");
@@ -570,8 +783,8 @@ public sealed class WalletService(Vault vault, Node node, Network net)
             byte[] Script(JsonElement m, string part) => Convert.FromHexString(m.GetProperty(part).GetString()!);
             List<TxOutput> outputs = [new(r.Bond, [], null, Script(made, "lock")), new(0, [], null, Script(made, "record"))];
             var key = Mldsa.PublicKey(Convert.FromHexString(seed));
-            BondCheck.Lock(outputs[0].Raw!, Bech32m.Decode(owner, net));
-            BondCheck.Bond(outputs[1].Raw!, r, Bech32m.Decode(owner, net), Bech32m.Decode(r.RewardTo, net), key);
+            BondCheck.Lock(outputs[0].Raw!, Bech32m.Read(owner, net));
+            BondCheck.Bond(outputs[1].Raw!, r, Bech32m.Read(owner, net), Bech32m.Read(r.RewardTo, net), key);
             if (name.Length > 0)
             {
                 outputs.Add(new(0, [], null, Script(await node.CallAsync("makename", seed, name), "record")));
@@ -580,8 +793,9 @@ public sealed class WalletService(Vault vault, Node node, Network net)
             outputs.Add(new(ValidatorService.FeeMoney, Bech32m.Decode(all[(int)n].Payer, net)));
             // Planned as one payment to the owner, like a ticket; the other outputs then take its place.
             long bytes = outputs.Sum(o => (o.Raw?.Length ?? 34) + 11L), extra = (bytes * await FeeRateAsync() + 999) / 1000, value = outputs.Sum(o => o.Value);
-            var p = await PlanAsync(w, owner, value + extra, self: true, first: owner);
-            var hash = Bech32m.Decode(owner, net);
+            // The bond of a vault is paid by the vault alone. Its records take the room of three inputs.
+            var p = await PlanAsync(w, owner, value + extra, self: true, first: owner, from: w.IsVault(owner) ? owner : null, spare: 3);
+            var hash = Bech32m.Read(owner, net).Hash;
             int payee = p.Outputs.ToList().FindIndex(o => o.Value == value + extra && o.KeyHash.AsSpan().SequenceEqual(hash));
             outputs.AddRange(p.Outputs.Where((_, i) => i != payee));
             return (new(owner, value, p.Fee + extra, p.Inputs, outputs, p.UsesChange), n);
@@ -607,20 +821,20 @@ public sealed class WalletService(Vault vault, Node node, Network net)
         if (!w.Own.ContainsKey(v.Owner)) throw new WalletException("The bond belongs to an address that this wallet does not have.");
         var record = Convert.FromHexString((await node.CallAsync("makebondorder", v.Id, order)).GetProperty("record").GetString()!);
         BondCheck.OrderOf(record, v.Id, order);
-        var hash = Bech32m.Decode(v.Owner, net);
-        long fee = ((Transaction.VirtualSize(1, 1) + record.Length + 11) * await FeeRateAsync() + 999) / 1000;
+        var (hash, closed) = Bech32m.Read(v.Owner, net);
+        long fee = (((closed ? Transaction.VaultSize(1, 1) : Transaction.VirtualSize(1, 1)) + record.Length + 11) * await FeeRateAsync() + 999) / 1000;
         TxInput? coin = (await node.CallAsync("listunspent", w.Info.Id, default, 0, 9999999, (object)new[] { v.Owner })).EnumerateArray()
             .Where(c => c.GetProperty("safe").GetBoolean())
-            .Select(c => new TxInput(c.GetProperty("txid").GetString()!, c.GetProperty("vout").GetUInt32(), Gem(c, "amount"), hash))
+            .Select(c => new TxInput(c.GetProperty("txid").GetString()!, c.GetProperty("vout").GetUInt32(), Gem(c, "amount"), hash, Vault: closed))
             .Where(c => c.Value >= fee + MinChange).OrderBy(c => c.Value).FirstOrDefault();
         if (coin is null)
         {
             var p = await PlanAsync(w, v.Owner, Math.Max(Amount.Coin / 100, 4 * fee), self: true);
             var id = await SendAsync(w, p, "Stake: a little GEM for the bond's address");
             int at = p.Outputs.ToList().FindIndex(o => o.Value == p.Value && o.KeyHash.AsSpan().SequenceEqual(hash));
-            coin = new(id, (uint)at, p.Value, hash);
+            coin = new(id, (uint)at, p.Value, hash, Vault: closed);
         }
-        await SendAsync(w, new(v.Owner, coin.Value - fee, fee, [coin], [new(0, [], null, record), new(coin.Value - fee, hash)], false), note);
+        await SendAsync(w, new(v.Owner, coin.Value - fee, fee, [coin], [new(0, [], null, record), new(coin.Value - fee, hash, Vault: closed)], false), note);
     }
 
     /// <summary>The payment that adds whole GEM to the wallet's bond: the old bond and other coins go into a new one.</summary>
@@ -636,15 +850,16 @@ public sealed class WalletService(Vault vault, Node node, Network net)
         try { made = await node.CallAsync("makebondadd", v.Id, (decimal)gem, 0); }
         catch (RpcException e) when (e.Code == -32601) { throw new WalletException("The running Bitgem node is an older version. Update Bitgem Wallet too, or close it."); }
         byte[] Script(string part) => Convert.FromHexString(made.GetProperty(part).GetString()!);
-        byte[] owner = Bech32m.Decode(v.Owner, net), record = Script("record");
-        BondCheck.Lock(Script("lock"), owner);
+        var record = Script("record");
+        var (owner, closed) = Bech32m.Read(v.Owner, net);
+        BondCheck.Lock(Script("lock"), (owner, closed));
         BondCheck.AddTo(record, v.Id);
-        long add = gem * Amount.Coin, bytes = Transaction.VirtualSize(2, 1) - Transaction.VirtualSize(1, 1) + 12 + 43 + record.Length + 11;
+        long add = gem * Amount.Coin, bytes = (closed ? Transaction.VaultSize(2, 1) - Transaction.VaultSize(1, 1) : Transaction.VirtualSize(2, 1) - Transaction.VirtualSize(1, 1)) + 12 + 43 + record.Length + 11;
         long extra = (bytes * await FeeRateAsync() + 999) / 1000;
         // Planned as one payment to the owner; the new bond then takes its place.
-        var p = await PlanAsync(w, v.Owner, add + extra, self: true);
+        var p = await PlanAsync(w, v.Owner, add + extra, self: true, from: closed ? v.Owner : null, spare: 1);
         int payee = p.Outputs.ToList().FindIndex(o => o.Value == add + extra && o.KeyHash.AsSpan().SequenceEqual(owner));
-        TxInput bond = new(txid.GetString()!, vout, Gem(v.Info, "bond"), owner, Convert.FromHexString(v.Info.GetProperty("script").GetString()!));
+        TxInput bond = new(txid.GetString()!, vout, Gem(v.Info, "bond"), owner, Convert.FromHexString(v.Info.GetProperty("script").GetString()!), closed);
         List<TxOutput> outputs = [new(bond.Value + add, [], null, Script("lock")), new(0, [], null, record), .. p.Outputs.Where((_, i) => i != payee)];
         return new(v.Owner, add, p.Fee + extra, [bond, .. p.Inputs], outputs, p.UsesChange);
     }
@@ -657,14 +872,15 @@ public sealed class WalletService(Vault vault, Node node, Network net)
         if (!v.Info.TryGetProperty("spendfrom", out var from)) throw new WalletException("Redeem the bond first.");
         if (height < from.GetInt32()) throw new WalletException($"The bond is free from block {from.GetInt32():N0}.");
         if (!v.Info.TryGetProperty("txid", out var txid)) throw new WalletException("The node could not find the bond's transaction.");
-        byte[] owner = Bech32m.Decode(v.Owner, net), payer = Bech32m.Decode(v.Payer, net);
-        List<TxInput> ins = [new(txid.GetString()!, v.Info.GetProperty("vout").GetUInt32(), Gem(v.Info, "bond"), owner, Convert.FromHexString(v.Info.GetProperty("script").GetString()!))];
+        var (owner, closed) = Bech32m.Read(v.Owner, net);
+        var payer = Bech32m.Decode(v.Payer, net);
+        List<TxInput> ins = [new(txid.GetString()!, v.Info.GetProperty("vout").GetUInt32(), Gem(v.Info, "bond"), owner, Convert.FromHexString(v.Info.GetProperty("script").GetString()!), closed)];
         var rest = await node.CallAsync("scantxoutset", "start", new[] { $"addr({v.Payer})" });
         ins.AddRange(rest.GetProperty("unspents").EnumerateArray().Where(u => !u.GetProperty("coinbase").GetBoolean())
             .Select(u => new TxInput(u.GetProperty("txid").GetString()!, u.GetProperty("vout").GetUInt32(), Gem(u, "amount"), payer)).OrderByDescending(c => c.Value).Take(MaxInputs - 1));
-        long fee = ((Transaction.VirtualSize(ins.Count, 1) + 12) * await FeeRateAsync() + 999) / 1000;
+        long fee = ((Transaction.VirtualSize(ins, 1) + 12) * await FeeRateAsync() + 999) / 1000;
         long value = ins.Sum(i => i.Value) + Gem(v.Info, "reward") - Gem(v.Info, "penalty") - fee;
-        return new(v.Owner, value, fee, ins, [new(value, owner)], false, (uint)height);
+        return new(v.Owner, value, fee, ins, [new(value, owner, Vault: closed)], false, (uint)height);
     }
 
     // ---------------------------------------------------------------- speed up (replace by fee)
@@ -690,7 +906,8 @@ public sealed class WalletService(Vault vault, Node node, Network net)
                 var prev = (await node.CallAsync("gettransaction", w.Info.Id, default, id, true, true)).GetProperty("decoded").GetProperty("vout")[n];
                 var address = prev.GetProperty("scriptPubKey").TryGetProperty("address", out var a) ? a.GetString()! : "";
                 if (!w.Own.ContainsKey(address)) return null;
-                inputs.Add(new(id, (uint)n, Gem(prev, "value"), Bech32m.Decode(address, net)));
+                var (hash, closed) = Bech32m.Read(address, net);
+                inputs.Add(new(id, (uint)n, Gem(prev, "value"), hash, Vault: closed));
             }
             TxOutput? to = null, change = null;
             string payee = "";
@@ -698,13 +915,14 @@ public sealed class WalletService(Vault vault, Node node, Network net)
             {
                 var address = o.GetProperty("scriptPubKey").TryGetProperty("address", out var a) ? a.GetString()! : "";
                 if (address.Length == 0) return null;
-                var output = new TxOutput(Gem(o, "value"), Bech32m.Decode(address, net));
-                if (w.Own.ContainsKey(address)) { if (change is not null) return null; change = output; }
+                var (toHash, toVault) = Bech32m.Read(address, net);
+                var output = new TxOutput(Gem(o, "value"), toHash, Vault: toVault);
+                if (w.Own.TryGetValue(address, out var own) && (own.Chain == 1 || inputs.Any(i => i.KeyHash.AsSpan().SequenceEqual(output.KeyHash)))) { if (change is not null) return null; change = output; }
                 else { if (to is not null) return null; (to, payee) = (output, address); }
             }
             if (to is null) return null;
             var outputs = change is null ? 1 : 2;
-            return new(txid, payee, to.Value, inputs.Sum(i => i.Value) - to.Value - (change?.Value ?? 0), Transaction.VirtualSize(inputs.Count, outputs), inputs, to, change);
+            return new(txid, payee, to.Value, inputs.Sum(i => i.Value) - to.Value - (change?.Value ?? 0), Transaction.VirtualSize(inputs, outputs), inputs, to, change);
         }
         catch (RpcException) { return null; }
     }
@@ -715,14 +933,14 @@ public sealed class WalletService(Vault vault, Node node, Network net)
         rate = CheckRate(rate);
         if (rate <= t.Rate) throw new WalletException($"The new fee must be higher than now ({t.Rate:0.#} ors/vB).");
         if (t.Change is not { } change) throw new WalletException("This payment has no change to pay a higher fee from. It sent everything.");
-        var size = Transaction.VirtualSize(t.Inputs.Count, 2);
+        var size = Transaction.VirtualSize(t.Inputs, 2);
         // The network wants the new fee higher than the old one by its step for each vbyte (0.1 ors/vB on the test network).
         var step = Gem(await node.CallAsync("getmempoolinfo"), "incrementalrelayfee");
         var fee = Math.Max((long)Math.Ceiling(size * rate), t.Fee + (size * step + 999) / 1000);
         var left = change.Value - (fee - t.Fee);
         if (left < 0) throw new WalletException($"The change of this payment is too small for this fee. The highest possible is about {Math.Floor((t.Fee + change.Value) / (double)size * 10) / 10:0.#} ors/vB.");
         if (left < MinChange) return new(t.Address, t.Value, t.Fee + change.Value, t.Inputs, [t.To], false);
-        List<TxOutput> outputs = [t.To, new(left, change.KeyHash)];
+        List<TxOutput> outputs = [t.To, change with { Value = left }];
         if (RandomNumberGenerator.GetInt32(2) == 1) outputs.Reverse(); // do not show which output is the change
         return new(t.Address, t.Value, fee, t.Inputs, outputs, false);
     }

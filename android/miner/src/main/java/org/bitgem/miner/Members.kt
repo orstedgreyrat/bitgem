@@ -10,15 +10,16 @@ import android.content.Context
  * The members of "Mine together" that this phone knows. It starts from the seeds and the member named in
  * Settings, learns more from every member it reaches, and moves on to another one when a member fails.
  * So the phone depends on no single computer: any member with a Bitgem node can make its work.
+ * With [pool], the tag of a validator's pool, it knows the members of that pool only.
  */
-class Members(context: Context) {
-    private val p = context.getSharedPreferences("members", Context.MODE_PRIVATE)
+class Members(context: Context, private val pool: String = "") {
+    private val p = context.getSharedPreferences(if (pool.isEmpty()) "members" else "members-$pool", Context.MODE_PRIVATE)
     private val known = LinkedHashMap<String, Long>() // address -> when it last made work for this phone (ms)
     private val failedAt = HashMap<String, Long>()
     private val failures = HashMap<String, Int>()
 
     init {
-        for (a in Prefs.SEEDS) known[a] = 0L
+        if (pool.isEmpty()) for (a in Prefs.SEEDS) known[a] = 0L
         p.all.forEach { (a, v) -> if (valid(a)) known[a] = (v as? Long) ?: 0L }
     }
 
@@ -44,11 +45,12 @@ class Members(context: Context) {
 
     /**
      * The member to try next: the one named in Settings first, then those that made work most recently, then the rest.
-     * One that failed waits 30 s, then twice as long after every failure, up to an hour.
+     * One that failed waits 30 s, then twice as long after every failure, up to an hour. The pool of a validator
+     * may have a single member that can be reached, so there it waits two minutes at most.
      */
     fun next(preferred: String): String? = synchronized(this) {
         val now = System.currentTimeMillis()
-        fun ready(a: String) = failedAt[a]?.let { now - it >= minOf(3_600_000L, 30_000L shl minOf(7, (failures[a] ?: 1) - 1)) } ?: true
+        fun ready(a: String) = failedAt[a]?.let { now - it >= minOf(if (pool.isEmpty()) 3_600_000L else 120_000L, 30_000L shl minOf(7, (failures[a] ?: 1) - 1)) } ?: true
         if (valid(preferred) && ready(preferred)) return preferred
         known.entries.filter { ready(it.key) && it.key != preferred }.sortedByDescending { it.value }.firstOrNull()?.key
     }

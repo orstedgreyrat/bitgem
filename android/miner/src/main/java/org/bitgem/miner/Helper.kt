@@ -13,12 +13,13 @@ import kotlin.concurrent.thread
 data class Work(val id: String, val header: String, val target: String, val height: Long, val share: Long, val reward: Long, val part: Double, val day: Double, val peers: Int)
 
 /**
- * A member of "Mine together" that has a node and makes the work of this phone. The phone joins as a
+ * A member of a pool that has a node and makes the work of this phone. The phone joins as a
  * light member: the member builds each block from its own node, with the share paying this phone's
- * address, and passes on the shares the phone finds. Lines of JSON, as between members.
+ * address, and passes on the shares the phone finds. Lines of JSON, as between members. Every member
+ * greets first with the pool it is in: `pool` is the tag of the one wanted, empty for the open pool.
  */
 class Helper(
-    private val host: String, private val port: Int, net: String, address: String,
+    private val host: String, private val port: Int, net: String, pool: String, address: String,
     private val onWork: (Work) -> Unit,
     private val onTook: (share: Boolean, block: Boolean, why: String, height: Long) -> Unit,
     private val onPeers: (List<String>) -> Unit,
@@ -38,12 +39,17 @@ class Helper(
                 socket.connect(InetSocketAddress(host, port), 10_000)
                 socket.soTimeout = 120_000
                 out = socket.getOutputStream().bufferedWriter()
-                send(JSONObject().put("t", "light").put("net", net).put("address", address))
-                send(JSONObject().put("t", "getpeers"))
-                connected = true
+                var asked = false
                 socket.getInputStream().bufferedReader().forEachLine { line ->
                     val m = JSONObject(line)
                     when (m.optString("t")) {
+                        "hello" -> if (m.optString("net") != (if (pool.isEmpty()) net else "$net/$pool")) { why = "$name is in another pool"; socket.close() }
+                        else if (!asked) {
+                            asked = true
+                            send(JSONObject().put("t", "light").put("net", net).put("address", address))
+                            send(JSONObject().put("t", "getpeers"))
+                            connected = true
+                        }
                         "work" -> onWork(Work(m.getString("id"), m.getString("header"), m.getString("target"), m.optLong("height"), m.optLong("share"), m.optLong("reward"), m.optDouble("part", 0.0), m.optDouble("day", 0.0), m.optInt("peers")))
                         "took" -> onTook(m.optBoolean("share"), m.optBoolean("block"), m.optString("why"), m.optLong("height"))
                         "peers" -> m.optJSONArray("list")?.let { l -> onPeers((0 until l.length()).map { l.getString(it) }) }
@@ -51,7 +57,7 @@ class Helper(
                     }
                 }
             } catch (e: Exception) {
-                if (!connected) why = "Cannot reach $host:$port"
+                if (!connected && !socket.isConnected) why = "Cannot reach $host:$port"
             }
             connected = false
             if (!closing) onClosed(why)

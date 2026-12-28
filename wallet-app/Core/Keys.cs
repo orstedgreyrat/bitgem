@@ -78,6 +78,10 @@ public static class PrivateKey
 ///   seed   = first 32 bytes of HMAC-SHA512(master, "Bitgem/ML-DSA-44/v1" || account || chain || index)
 /// with 32-bit big-endian numbers. Chain 0 receives payments, chain 1 takes change.
 /// A wallet made from a private key has that one key only, as number 0 of chain 0.
+/// A vault (gem2z...) has two keys that nothing else uses:
+///   ML-DSA-44 seed = first 32 bytes of HMAC-SHA512(master, "Bitgem/vault/ML-DSA-44/v1" || account || chain || index)
+///   SLH-DSA seed   = first 48 bytes of HMAC-SHA512(master, "Bitgem/vault/SLH-DSA-SHA2-128s/v1" || account || chain || index)
+/// A wallet made from a private key has no vault.
 ///
 /// Ethereum type networks use the same master in the standard way, BIP 32 with the path
 /// m/44'/60'/0'/0/0, so the same words give the same address in other wallets.
@@ -91,6 +95,7 @@ public sealed class KeyTree : IDisposable
 {
     private static readonly byte[] Tag = "Bitgem/ML-DSA-44/v1"u8.ToArray();
     private static readonly byte[] ValidatorTag = "Bitgem/validator/v1"u8.ToArray();
+    private static readonly byte[] VaultTag = "Bitgem/vault/ML-DSA-44/v1"u8.ToArray(), VaultSlhTag = "Bitgem/vault/SLH-DSA-SHA2-128s/v1"u8.ToArray();
     private readonly byte[] _master;
     private readonly bool _single;
 
@@ -111,15 +116,36 @@ public sealed class KeyTree : IDisposable
     public byte[] Seed(uint chain, uint index, uint account = 0)
     {
         if (_single) return chain == 0 && index == 0 && account == 0 ? [.. _master] : throw new ArgumentOutOfRangeException(nameof(index), "This wallet has one key");
-        var msg = new byte[Tag.Length + 12];
-        Tag.CopyTo(msg, 0);
-        BinaryPrimitives.WriteUInt32BigEndian(msg.AsSpan(Tag.Length), account);
-        BinaryPrimitives.WriteUInt32BigEndian(msg.AsSpan(Tag.Length + 4), chain);
-        BinaryPrimitives.WriteUInt32BigEndian(msg.AsSpan(Tag.Length + 8), index);
+        return Part(Tag, 32, account, chain, index);
+    }
+
+    private byte[] Part(byte[] tag, int size, params ReadOnlySpan<uint> numbers)
+    {
+        var msg = new byte[tag.Length + 4 * numbers.Length];
+        tag.CopyTo(msg, 0);
+        for (int i = 0; i < numbers.Length; i++) BinaryPrimitives.WriteUInt32BigEndian(msg.AsSpan(tag.Length + 4 * i), numbers[i]);
         var full = HMACSHA512.HashData(_master, msg);
-        var seed = full[..32];
+        var seed = full[..size];
         CryptographicOperations.ZeroMemory(full);
         return seed;
+    }
+
+    /// <summary>The secret of a vault: the ML-DSA-44 seed and the SLH-DSA seed, one after the other.</summary>
+    public byte[] VaultSeed(uint index, uint chain = 0, uint account = 0)
+    {
+        if (_single) throw new InvalidOperationException("A wallet made from a private key has no vault");
+        byte[] first = Part(VaultTag, Mldsa.SeedSize, account, chain, index), second = Part(VaultSlhTag, Slhdsa.SeedSize, account, chain, index);
+        byte[] both = [.. first, .. second];
+        CryptographicOperations.ZeroMemory(first);
+        CryptographicOperations.ZeroMemory(second);
+        return both;
+    }
+
+    public string VaultAddress(uint index, Network net)
+    {
+        var seed = VaultSeed(index);
+        try { return Bech32m.EncodeVault(net.Hrp, SHA256.HashData([.. Mldsa.PublicKey(seed.AsSpan(0, Mldsa.SeedSize)), .. Slhdsa.PublicKey(seed.AsSpan(Mldsa.SeedSize))])); }
+        finally { CryptographicOperations.ZeroMemory(seed); }
     }
 
     /// <summary>A key of the wallet's validator. It opens none of the wallet's addresses, so the Miner may have it.</summary>

@@ -32,6 +32,7 @@ public partial class StakePage : UserControl, IRefresh
 
     public void Refresh()
     {
+        Check();
         var block = App.Session.Service?.Status?.Blocks ?? 0;
         if (block != _block || DateTime.UtcNow - _loaded > TimeSpan.FromSeconds(30)) { _block = block; _ = LoadAsync(); }
     }
@@ -104,7 +105,7 @@ public partial class StakePage : UserControl, IRefresh
                 }
                 d.Children.Add(new StackPanel { Children = {
                     new TextBlock { Text = $"{t.Tickets:N0} tickets · {Amount.Format(t.Amount).TrimEnd('0').TrimEnd('.')} GEM · {lockName}", TextWrapping = TextWrapping.Wrap },
-                    new TextBlock { Text = $"{NameOf(t.Validator)} · {state}", Style = (Style)FindResource("Hint"), TextWrapping = TextWrapping.Wrap },
+                    new TextBlock { Text = $"{(w.NameOf(t.Owner) ?? ActivityRow.Brief(t.Owner))} · {NameOf(t.Validator)} · {state}", Style = (Style)FindResource("Hint"), TextWrapping = TextWrapping.Wrap },
                     new TextBlock { Text = "+ " + Amount.Format(t.Reward) + " GEM", Foreground = (Brush)FindResource("In"), Margin = new Thickness(0, 2, 0, 0) } } });
                 row.Child = d;
                 Tickets.Children.Add(row);
@@ -139,16 +140,26 @@ public partial class StakePage : UserControl, IRefresh
     /// <summary>The amount as whole GEM, or null.</summary>
     private long? Gem() => long.TryParse(Value.Text.Replace(",", "").Trim(), out var v) && v > 0 ? v : null;
 
+    private void ChooseFrom(object sender, RoutedEventArgs e)
+    {
+        if (App.Session.Current is { } w) Accounts.ChooseStake(w, Check);
+    }
+
     private void Check()
     {
-        if (Ok is null) return;
+        if (Ok is null || App.Session.Current is not { } w) return;
+        var s = App.Session;
+        Accounts.StakeField(FromPick, w);
+        var (has, where) = s.StakeAll ? (w.Together, "in all accounts") : (s.StakeAccount?.Available ?? 0, $"in {s.StakeAccount?.Name ?? "this account"}");
+        var enough = has > (Gem() ?? 0) * (decimal)Amount.Coin;
         var gem = Gem();
         var l = Locks[Math.Max(0, LockTime.SelectedIndex)];
-        if (Value.Text.Trim().Length == 0) ValueHint.Text = $"Tickets of {_price} GEM. Counts after one day; paid back with its reward when the lock ends.";
+        if (Value.Text.Trim().Length == 0) ValueHint.Text = $"{s.Show(has)} available {where}. Tickets of {_price} GEM. Counts after one day; paid back with its reward when the lock ends.";
         else if (gem is null) ValueHint.Text = "Whole GEM, for example 500.";
         else if (gem % _price != 0) ValueHint.Text = $"Tickets are whole {_price} GEM: {gem / _price * _price:N0} or {(gem / _price + 1) * _price:N0}.";
+        else if (!enough) ValueHint.Text = $"Not enough GEM {where}: {s.Show(has)} available, and the network fee comes on top.";
         else ValueHint.Text = $"{gem / _price:N0} ticket{(gem / _price == 1 ? "" : "s")} for {l.Days} days, weight x{l.Weight}. Counts after one day; paid back with its reward when the lock ends.";
-        bool ok = gem is { } g && g % _price == 0 && Validators.SelectedItem is ListBoxItem { IsEnabled: true };
+        bool ok = gem is { } g && g % _price == 0 && enough && Validators.SelectedItem is ListBoxItem { IsEnabled: true };
         Ok.IsEnabled = ok;
         Ok.Content = ok ? $"Lock {gem:N0} GEM in {gem / _price:N0} ticket{(gem / _price == 1 ? "" : "s")}" : "Lock GEM in tickets";
     }
@@ -158,14 +169,17 @@ public partial class StakePage : UserControl, IRefresh
         var s = App.Session;
         if (s.Current is not { } w || s.Service is not { } service || Gem() is not { } gem || Validators.SelectedItem is not ListBoxItem { Tag: string validator }) return;
         var l = Locks[LockTime.SelectedIndex];
+        var account = s.StakeAccount;
+        if (account is null && !s.StakeAll) return;
         Payment plan;
-        try { plan = await service.PlanTicketAsync(w, gem * Amount.Coin, l.Name, validator); }
+        try { plan = await service.PlanTicketAsync(w, gem * Amount.Coin, l.Name, validator, account?.Address); }
         catch (Exception x) when (x is WalletException or RpcException or HttpRequestException or IOException) { Error.Text = x.Message; return; }
         Error.Text = "";
         var ask = s.Settings.AskBeforeSending;
         var box = new PasswordBox();
         var body = new StackPanel();
-        body.Children.Add(Line("Tickets", $"{gem / _price:N0} · {l.Text}", 0));
+        body.Children.Add(Line("Account", account is null ? Accounts.All : $"{account.Name} · {ActivityRow.Brief(account.Address)}", 0));
+        body.Children.Add(Line("Tickets", $"{gem / _price:N0} · {l.Text}", 6));
         body.Children.Add(Line("Validator", _names.TryGetValue(validator, out var called) ? $"{called} · {validator[..8]}" : validator[..8], 6));
         body.Children.Add(Line("Network fee", Amount.Format(plan.Fee) + " GEM", 6));
         body.Children.Add(Line("Unlocks", $"in about {Finality.Time(l.Days * 288, Session.Net)}", 6));
@@ -174,7 +188,7 @@ public partial class StakePage : UserControl, IRefresh
             body.Children.Add(new TextBlock { Text = "App password", Style = (Style)FindResource("Label"), Margin = new Thickness(0, 16, 0, 6) });
             body.Children.Add(box);
         }
-        body.Children.Add(new TextBlock { Text = $"The GEM stay at your address but cannot be spent before the lock ends.", Style = (Style)FindResource("Hint"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 12, 0, 0) });
+        body.Children.Add(new TextBlock { Text = $"The GEM stay at the address of {(account?.Name ?? w.NameOf(plan.Address) ?? "your first account")} but cannot be spent before the lock ends.", Style = (Style)FindResource("Hint"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 12, 0, 0) });
         App.Shell.ShowDialog($"Lock {gem:N0} GEM?", body, $"Lock {gem:N0} GEM", async () =>
         {
             if (ask) await MainWindow.CheckPasswordAsync(box.Password);
@@ -200,7 +214,8 @@ public partial class StakePage : UserControl, IRefresh
         var ask = s.Settings.AskBeforeSending;
         var box = new PasswordBox();
         var body = new StackPanel();
-        body.Children.Add(Line("Ticket GEM", Amount.Format(t.Amount) + " GEM", 0));
+        body.Children.Add(Line("Account", $"{(w.NameOf(t.Owner) is { } called ? called + " · " : "")}{ActivityRow.Brief(t.Owner)}", 0));
+        body.Children.Add(Line("Ticket GEM", Amount.Format(t.Amount) + " GEM", 6));
         body.Children.Add(Line("Reward", "+ " + Amount.Format(t.Reward) + " GEM", 6));
         body.Children.Add(Line("Network fee", Amount.Format(plan.Fee) + " GEM", 6));
         body.Children.Add(Line("You get", Amount.Format(plan.Value) + " GEM", 6));
@@ -209,7 +224,7 @@ public partial class StakePage : UserControl, IRefresh
             body.Children.Add(new TextBlock { Text = "App password", Style = (Style)FindResource("Label"), Margin = new Thickness(0, 16, 0, 6) });
             body.Children.Add(box);
         }
-        body.Children.Add(new TextBlock { Text = "The GEM go back to your own address and can be spent as usual.", Style = (Style)FindResource("Hint"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 12, 0, 0) });
+        body.Children.Add(new TextBlock { Text = "The GEM go back to this account and can be spent as usual.", Style = (Style)FindResource("Hint"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 12, 0, 0) });
         App.Shell.ShowDialog("Take back this ticket?", body, "Take back", async () =>
         {
             if (ask) await MainWindow.CheckPasswordAsync(box.Password);

@@ -11,6 +11,9 @@
         <Grid><Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="24" /><ColumnDefinition /></Grid.ColumnDefinitions>
             <Border Style="{StaticResource Box}" VerticalAlignment="Top"><StackPanel>
                 <TextBlock Text="New tickets" Style="{StaticResource H2}" Margin="0,0,0,10" />
+                <TextBlock Text="Account" Style="{StaticResource Label}" />
+                <Button x:Name="FromPick" Style="{StaticResource CoinField}" Margin="0,0,0,14" Click="ChooseFrom" />
+                <TextBlock Text="Amount and lock time" Style="{StaticResource Label}" />
                 <Grid><Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="10" /><ColumnDefinition Width="196" /></Grid.ColumnDefinitions>
                     <TextBox x:Name="Value" Height="40" MaxLength="12" Tag="GEM, whole 100s" TextChanged="Changed" AutomationProperties.Name="GEM to lock" />
                     <ComboBox x:Name="LockTime" Grid.Column="2" Height="40" SelectionChanged="Changed" AutomationProperties.Name="Lock time" />

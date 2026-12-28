@@ -107,6 +107,10 @@ std::string ScriptErrorString(const ScriptError serror)
             return "Invalid ML-DSA signature";
         case SCRIPT_ERR_MLDSA_PUBKEY_SIZE:
             return "Invalid ML-DSA public key size";
+        case SCRIPT_ERR_SLHDSA_SIG_SIZE:
+            return "Invalid SLH-DSA signature size";
+        case SCRIPT_ERR_SLHDSA_SIG:
+            return "Invalid SLH-DSA signature";
         case SCRIPT_ERR_SCHNORR_SIG_HASHTYPE:
             return "Invalid Schnorr signature hash type";
         case SCRIPT_ERR_SCHNORR_SIG:

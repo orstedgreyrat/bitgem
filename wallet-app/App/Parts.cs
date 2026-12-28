@@ -134,11 +134,11 @@ public sealed class WordGrid : UniformGrid
 public sealed record ActivityRow(string Title, string Detail, string Value, string State, bool Income, string Symbol, string Badge, string Tip, object Source)
 {
     /// <summary>The newest first, of all networks together or of one coin.</summary>
-    public static List<ActivityRow> From(OpenWallet w, Session s, int count, string search = "", string coin = "")
+    public static List<ActivityRow> From(OpenWallet w, Session s, int count, string search = "", string coin = "", IReadOnlyList<Activity>? gem = null)
     {
         var rows = new List<(DateTimeOffset Time, ActivityRow Row)>();
         var hide = s.Settings.HideBalances;
-        if (coin is "" or "gem") foreach (var a in w.Activity)
+        if (coin is "" or "gem") foreach (var a in gem ?? w.Activity)
         {
             var note = w.Info.Notes.GetValueOrDefault(a.TxId) ?? "";
             var title = a.Kind switch

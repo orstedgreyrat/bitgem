@@ -96,6 +96,7 @@
                                 <DockPanel><TextBlock x:Name="ThreadCount" DockPanel.Dock="Right" FontWeight="SemiBold" Typography.NumeralAlignment="Tabular" /><TextBlock Text="Threads" Style="{StaticResource H2}" /></DockPanel>
                                 <Slider x:Name="Threads" Minimum="1" SmallChange="1" LargeChange="2" IsSnapToTickEnabled="True" TickFrequency="1" IsMoveToPointEnabled="True" Margin="0,8,0,0" ValueChanged="ThreadsChanged" AutomationProperties.Name="Threads" />
                                 <TextBlock x:Name="ThreadHint" Style="{StaticResource Small}" TextWrapping="Wrap" Margin="0,4,0,0" />
+                                <m:CpuPart x:Name="Cpu" />
                             </StackPanel>
                             </Border>
                         </StackPanel>

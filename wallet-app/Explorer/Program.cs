@@ -165,7 +165,7 @@ namespace Bitgem.Explorer
             app.MapGet("/api/address/{address}", (string address) =>
             {
                 address = address.Trim().ToLowerInvariant();
-                try { Bech32m.Decode(address, x.Net); } catch (WalletException e) { return Results.BadRequest(new { error = e.Message }); }
+                try { Bech32m.Read(address, x.Net); } catch (WalletException e) { return Results.BadRequest(new { error = e.Message }); }
                 var info = x.Index.Address(address);
                 return Ok(new
                 {
@@ -219,7 +219,7 @@ namespace Bitgem.Explorer
                     if (x.Index.Block(q) is { } b) return Ok(new { kind = "block", id = b.Height.ToString() });
                     return Ok(new { kind = "tx", id = q });
                 }
-                if (q.StartsWith(x.Net.Hrp + "1")) return Ok(new { kind = "address", id = q });
+                if (q.StartsWith(x.Net.Hrp + "1") || Bech32m.IsVault(q, x.Net)) return Ok(new { kind = "address", id = q });
                 if (IsAccount(q)) return Ok(new { kind = "account", id = q });
                 return Results.NotFound(new { error = "Nothing found. Type a block height, a block or transaction id, a GEM address or a 0x account" });
             });
@@ -308,7 +308,8 @@ namespace Bitgem.Explorer
             return new TxInfo { Id = t.Id, Ins = ins, Outs = t.Outs, Coinbase = t.Coinbase, Stake = t.Stake, Fee = t.Stake ? 0 : w?.Fee ?? Math.Max(0, ins.Sum(i => i.Value) - t.Outs.Sum(o => o.Value)), VSize = t.VSize, Size = t.Size, Height = -1, Time = w?.Time ?? 0 };
         }
 
-        private static object BlockRow(Explorer x, BlockInfo b) => new
+        private static object BlockRow(Explorer x, BlockInfo b) => BlockRow(b, x.PoolOf(b));
+        private static object BlockRow(BlockInfo b, (string Id, string Name)? validator) => new
         {
             height = b.Height,
             hash = b.Hash,
@@ -321,7 +322,9 @@ namespace Bitgem.Explorer
             minRate = b.MinRate,
             maxRate = b.MaxRate,
             pool = b.Pool,
-            members = b.Paid.Count,
+            // The fee of a validator's pool is no member.
+            members = b.Paid.Take(b.Paid.Count - (validator is null ? 0 : 1)).Select(p => p.Address).Distinct().Count(),
+            validator = validator is { } v ? new { id = v.Id, name = PoolLook.NameOr(v.Name, v.Id) } : null,
             miner = b.Paid.Count == 1 ? b.Paid[0].Address : null,
         };
 

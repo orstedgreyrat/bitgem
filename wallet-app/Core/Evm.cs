@@ -158,7 +158,7 @@ public static class AddressKind
         var a = text.Trim();
         var low = a.ToLowerInvariant();
         if (low.StartsWith("0x")) return Evm;
-        if (new[] { Network.Main, Network.Test, Network.Local }.Any(n => low.StartsWith(n.Hrp + "1"))) return Gem;
+        if (new[] { Network.Main, Network.Test, Network.Local }.Any(n => low.StartsWith(n.Hrp + "1") || low.StartsWith(n.Hrp + "2"))) return Gem;
         if (low.StartsWith("bc1") || low.StartsWith("tb1") || low.StartsWith("bcrt1")) return Bitcoin;
         if (a.Any(c => !Base58.Letters.Contains(c))) return null;
         return a.Length == 34 && a[0] == 'T' ? Tron : a.Length is >= 32 and <= 44 && Base58.Decode(a)?.Length == 32 ? Solana : a.Length is >= 26 and <= 35 && "13mn2".Contains(a[0]) ? Bitcoin : null;

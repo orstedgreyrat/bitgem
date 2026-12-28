@@ -31,6 +31,7 @@ if (args[1] == "mock-evm") { await new MockEvm(int.Parse(args[2]), true).RunAsyn
 if (args[1] == "mock-btc") { await new MockBtc(int.Parse(args[2]), true).RunAsync(); return 0; }
 if (args[1] == "mock-tron") { await new MockTron(int.Parse(args[2]), true).RunAsync(); return 0; }
 if (args[1] == "mock-sol") { await new MockSol(int.Parse(args[2]), true).RunAsync(); return 0; }
+if (args[1] == "cpu") return MinerTests.RunCpu(bin, args[2]);
 if (args[1] == "live-tronsol") return TronSolTests.Live();
 if (args[1] == "tronsol") return TronSolTests.Run(args[2]);
 if (args[1] == "live-evm") return EvmTests.Live();
@@ -42,7 +43,14 @@ if (args[1] == "vpskey") return VpsTests.RunKeyAsync(args[2], args[3], args[4], 
 if (args[1] == "vps") return VpsTests.RunAsync(args[2], args[3], args[4], args[5], args[6], args.ElementAtOrDefault(7) ?? "ssh").GetAwaiter().GetResult();
 if (args[1] == "pool") return PoolTests.Run(bin, args[2]);
 if (args[1] == "pool-validator") return PoolTests.Validators(bin, args[2]);
+if (args[1] == "pool-many") return PoolTests.Many(bin, args[2], args.Length > 3 ? int.Parse(args[3]) : 1800, args.Length > 4 ? int.Parse(args[4]) : 200);
+if (args[1] == "pool-phone") return PoolTests.ForPhone(bin, args[2], args[3], int.Parse(args[4]));
+if (args[1] == "tickets") return ExplorerTests.Tickets(bin, args[2], args.Length > 3);
+if (args[1] == "vaultstake") return ExplorerTests.VaultStake(bin, args[2], args.Length > 3);
+if (args[1] == "vaultstart") return ExplorerTests.VaultStart(bin, args[2]);
+if (args[1] == "testnet") return await TestnetTests.RunAsync(bin, args[2], args[3], args[4]);
 if (args[1] == "bond") return ExplorerTests.Bond(bin, args[2]);
+if (args[1] == "vaultbond") return ExplorerTests.Bond(bin, args[2], true);
 if (args[1] == "explorer") return ExplorerTests.Run(bin, args[2]);
 if (args[1] == "explorer-demo") return ExplorerTests.Demo(bin, args[2], args.Length > 3 ? int.Parse(args[3]) : 600);
 if (args[1] == "pool-fair") return PoolTests.Fair(bin, args[2], args.Length > 3 ? int.Parse(args[3]) : 300);
@@ -52,6 +60,7 @@ int failed = 0;
 var net = Network.Local;
 void Check(string name, bool ok) { if (!ok) failed++; Console.WriteLine($"{(ok ? "PASS" : "FAIL")} {clock.Elapsed.TotalSeconds,5:0.0} s  {name}"); }
 string Error(Action a) { try { a(); return ""; } catch (WalletException e) { return e.Message; } }
+static async Task<string> RefusedAsync(Func<Task> act) { try { await act(); return ""; } catch (RpcException e) { return e.Message; } }
 async Task<string> ErrorAsync(Func<Task> a) { try { await a(); return ""; } catch (WalletException e) { return e.Message; } }
 
 // Official BIP 39 test vectors for 256 bits.
@@ -88,6 +97,8 @@ using (var k = new KeyTree(new byte[16]))
     // Pinned for the same reason.
     Console.WriteLine($"             {k.Address(0, 0, Network.Main)}");
     Check("the derivation from 12 words never changes", k.Address(0, 0, Network.Main) == "gem1zrv44tstzndgjst0390nz7m6yyhj8j62jpqftaclfk3nda0lsqzysypwvka");
+    // Made by OpenSSL and Node.js, not by this code.
+    Check("the vault from 12 words never changes", k.VaultAddress(0, Network.Main) == "gem2zztrdwy2pzcjwn0ekx36r6na6srt5a4pyqrp3lywqe9d9afuk8v0slwh03x");
     using var one = new KeyTree(k.Seed(0, 0), true);
     Check("a private key gives the same address as its wallet", one.Address(0, 0, Network.Main) == k.Address(0, 0, Network.Main));
 }
@@ -97,6 +108,14 @@ using (var k = new KeyTree(new byte[32]))
     var a = k.Address(0, 0, Network.Main);
     Console.WriteLine($"             {a}");
     Check("the key derivation never changes", a == "gem1zr2nxs8wah858s7epm5xdtsf0tm465ugdrns89pmvzldv04907xvs4d7juj");
+    var v = k.VaultAddress(0, Network.Main);
+    Console.WriteLine($"             {v}");
+    Check("the vault from 24 words never changes", v == "gem2z8q2v3gcgvm7j7n3eesywfg8xtjlm9a7pzg5s86360qfke2l7sq7swy30hk");
+    Check("a vault has keys of its own", !k.VaultSeed(0).AsSpan(0, 32).SequenceEqual(k.Seed(0, 0)) && !k.VaultSeed(0).AsSpan().SequenceEqual(k.VaultSeed(1)) && k.VaultSeed(0).Length == 80);
+    Check("the main network takes no vault before its block", Error(() => Bech32m.Read(v, Network.Main)).Contains("from block 1,500"));
+    var pv = k.VaultAddress(0, net);
+    Check("a vault address can be read, and is not an everyday one", Bech32m.Read(pv.ToUpperInvariant(), net) is { Vault: true, Hash.Length: 32 } && Error(() => Bech32m.Decode(pv, net)).Contains("vault address cannot be used here") && !Bech32m.Read(k.Address(0, 0, net), net).Vault);
+    Check("typing mistakes in a vault address are found", Enumerable.Range(0, pv.Length).All(i => Error(() => Bech32m.Read(pv[..i] + (pv[i] == 'q' ? 'p' : 'q') + pv[(i + 1)..], net)) != "") && Error(() => Bech32m.Read(pv.Replace("gemrt2z", "gemrt1z"), net)).Contains("typing mistake") && Error(() => Bech32m.Read(k.Address(0, 0, net).Replace("gemrt1z", "gemrt2z"), net)).Contains("typing mistake"));
     Check("keys differ by chain, number and account", new[] { k.Seed(0, 0), k.Seed(1, 0), k.Seed(0, 1), k.Seed(0, 0, 1) }.Select(Convert.ToHexString).Distinct().Count() == 4);
     Check("typing mistakes in an address are found", Error(() => Bech32m.Decode(a[..20] + (a[20] == 'q' ? 'p' : 'q') + a[21..], Network.Main)).Contains("typing mistake"));
     Check("addresses of another network are refused", Error(() => Bech32m.Decode(a, net)).Contains("another Bitgem network"));
@@ -240,6 +259,10 @@ try
     var ra = s2.Open(other.Add("Restored", "ruby", RecoveryWords.ToEntropy(string.Join(' ', RecoveryWords.FromEntropy(secret))), true));
     var rb = s2.Open(other.Add("Restored 2", "ruby", vault.Entropy(savings), true));
     for (int i = 0; i < 50 && (ra.Searching || rb.Searching); i++) await s2.RefreshAsync();
+    var early = (ra.Available, ra.Searching, ra.Ready);
+    // The search can end just after a refresh that did not wait for it any more: read once more, as the app does every few seconds.
+    await s2.RefreshAsync();
+    if (early.Available != ra.Available) Console.WriteLine($"             before the last refresh: {early}");
     Check($"24 words bring back everything: {Amount.Format(ra.Available)}", ra.Available == a.Available && ra.Maturing == a.Maturing && ra.Activity.Count == a.Activity.Count && rb.Available == 7 * Amount.Coin);
     Check("a restored wallet does not reuse addresses", rb.Info.NextReceive == far && ra.Info.NextChange == a.Info.NextChange);
     await s2.SendAsync(ra, await s2.PlanAsync(ra, rb.ReceiveAddress, Amount.Coin), "");
@@ -287,6 +310,162 @@ try
     var c = s3.Open(main);
     await s3.RefreshAsync();
     Check("everything is still there after a restart", c.Problem is null && c.Activity.Count == a.Activity.Count + 2);
+
+    // Accounts: each address with its own balance, and payments from one of them only.
+    var acc = s3.Open(vault.Add("Accounts", "ruby", RandomNumberGenerator.GetBytes(32), false));
+    await s3.RefreshAsync();
+    var a1 = acc.Accounts.Single();
+    Check("a new wallet has one account, its first address", a1.Name == "Account 1" && a1.Address == acc.ReceiveAddress && a1.Total == 0);
+    var a2 = s3.NewAccount(acc, "Savings");
+    var a3 = s3.NewAccount(acc, "");
+    Check("new accounts have an address and a name", a2.Name == "Savings" && a3.Name == "Account 3" && new[] { a1.Address, a2.Address, a3.Address }.Distinct().Count() == 3 && acc.Accounts.Count == 3);
+    Check("a name is used once and has a limit", Error(() => s3.NewAccount(acc, " savings ")).Contains("already") && Error(() => s3.RenameAccount(acc, a3.Address, "Savings")).Contains("already") && Error(() => s3.RenameAccount(acc, a3.Address, " ")) != "" && Error(() => s3.NewAccount(acc, new string('x', 25))).Contains("24"));
+    s3.RenameAccount(acc, a3.Address, "Daily");
+    Task Pay(OpenWallet from, string to, long gem) => PayOut(from, to, gem * Amount.Coin);
+    async Task PayOut(OpenWallet from, string to, long? value, string? account = null) { await s3.SendAsync(from, await s3.PlanAsync(from, to, value, from: account), ""); await s3.ConfirmWaitingAsync(); await s3.RefreshAsync(); }
+    long On(string address) => acc.Accounts.FirstOrDefault(x => x.Address == address)?.Available ?? 0;
+    await Pay(c, a1.Address, 10);
+    await Pay(c, a2.Address, 20);
+    await Pay(c, a2.Address, 5);
+    await s3.SendAsync(c, await s3.PlanAsync(c, a3.Address, Amount.Coin), "");
+    await s3.RefreshAsync();
+    Check("a payment that waits is on its account", acc.Accounts.Single(x => x.Address == a3.Address) is { Name: "Daily", Available: 0, Pending: 100000000 });
+    await s3.ConfirmWaitingAsync();
+    await s3.RefreshAsync();
+    Check("every account has its own balance", On(a1.Address) == 10 * Amount.Coin && On(a2.Address) == 25 * Amount.Coin && On(a3.Address) == Amount.Coin && acc.Accounts.Sum(x => x.Available) == acc.Available);
+
+    var income = acc.Activity.Count;
+    var out1 = await s3.PlanAsync(acc, stranger, 3 * Amount.Coin, from: a1.Address);
+    Check("only coins of the chosen account pay", out1.Inputs.All(i => i.KeyHash.AsSpan().SequenceEqual(Bech32m.Decode(a1.Address, net))) && out1.Outputs.Count == 2);
+    var outId = await s3.SendAsync(acc, out1, "");
+    var speed = await s3.WaitingAsync(acc, outId);
+    Check("it can be sped up", speed is { Value: 300000000, Change: not null } && speed.Fee == out1.Fee);
+    await s3.ConfirmWaitingAsync();
+    await s3.RefreshAsync();
+    Check("the rest stays on that account, the others do not change", On(a1.Address) == 7 * Amount.Coin - out1.Fee && On(a2.Address) == 25 * Amount.Coin && On(a3.Address) == Amount.Coin && acc.Accounts.Count == 3);
+    Check("the rest is not shown as income", acc.Activity.Count == income + 1 && acc.Activity[0] is { Kind: ActivityKind.Sent, Value: 300000000 });
+    Check("an account cannot send more than it has", (await ErrorAsync(() => s3.PlanAsync(acc, stranger, 8 * Amount.Coin, from: a1.Address))).Contains("in Account 1") && (await s3.PlanAsync(acc, stranger, 8 * Amount.Coin)).Inputs.Count > 0);
+    Check("an account does not pay itself", (await ErrorAsync(() => s3.PlanAsync(acc, a1.Address, Amount.Coin, from: a1.Address))).Contains("address that pays"));
+
+    var between = acc.Activity.Count;
+    await PayOut(acc, a3.Address, 2 * Amount.Coin, a2.Address);
+    Check("GEM move between accounts", On(a3.Address) == 3 * Amount.Coin && On(a2.Address) < 23 * Amount.Coin && On(a2.Address) > 22 * Amount.Coin);
+    Check("a move is shown once out and once in, without the rest", acc.Activity.Count == between + 2 && acc.Activity.Take(2).All(x => x.Address == a3.Address && x.Value == 2 * Amount.Coin) && acc.Activity.Take(2).Single(x => x.Kind == ActivityKind.Sent).OtherWallet == "Daily");
+    var emptied = await s3.PlanAsync(acc, stranger, null, from: a2.Address);
+    await s3.SendAsync(acc, emptied, "");
+    await s3.ConfirmWaitingAsync();
+    await s3.RefreshAsync();
+    Check("Max empties one account only", On(a2.Address) == 0 && On(a1.Address) == 7 * Amount.Coin - out1.Fee && On(a3.Address) == 3 * Amount.Coin && acc.Accounts.Any(x => x.Name == "Savings"));
+    Check("an empty account says so", (await ErrorAsync(() => s3.PlanAsync(acc, stranger, Amount.Coin, from: a2.Address))).Contains("nothing to send in Savings"));
+
+    // Coins on an address of chain 1, as older versions and the phone app put their change.
+    string second;
+    using (var k = vault.Keys(acc.Info)) second = k.Address(1, 0, net);
+    var beforeSecond = acc.Activity.Count;
+    await Pay(c, second, 4);
+    Check("older change addresses are accounts too, and a payment to one is shown", acc.Accounts.Single(x => x.Address == second) is { Name: "Account 4", Available: 400000000 } && acc.Activity.Count == beforeSecond + 1);
+    await PayOut(acc, stranger, Amount.Coin, second);
+    Check("they pay and keep the rest", On(second) > 2 * Amount.Coin && acc.Activity.Count == beforeSecond + 2);
+    // What each account got and lost adds up to its balance.
+    async Task<long> Sum(string? of) => (await s3.ChangesAsync(acc, of)).Sum(x => x.Value);
+    var sums = true;
+    foreach (var one in acc.Accounts) sums &= await Sum(one.Address) == one.Total;
+    Check("the changes of every account add up to its balance", sums && await Sum(null) == acc.Total);
+    var ofSecond = await s3.ActivityOfAsync(acc, second);
+    Check("an account has its own activity", ofSecond.Count == 2 && ofSecond[0].Kind == ActivityKind.Sent && ofSecond[1].Kind == ActivityKind.Received && (await s3.ActivityOfAsync(acc, a3.Address)).All(x => x.Kind == ActivityKind.Received));
+    var together = acc.Available;
+    var gather = await s3.PlanAsync(acc, a1.Address, null);
+    await s3.SendAsync(acc, gather, "");
+    await s3.ConfirmWaitingAsync();
+    await s3.RefreshAsync();
+    Check("all accounts can be gathered on one", On(a1.Address) == together - gather.Fee && acc.Available == On(a1.Address) && acc.Activity[0].Value == gather.Value);
+    Check("an empty account without a name of its own is not shown", acc.Accounts.All(x => x.Address != second) && acc.Accounts.Count == 3);
+
+    // Mined coins wait on their account.
+    await s3.MineAsync(1, a3.Address);
+    await s3.RefreshAsync();
+    Check("mined coins wait on their account", acc.Accounts.Single(x => x.Address == a3.Address) is { Available: 0, Maturing: > 0 } && acc.Maturing == acc.Accounts.Sum(x => x.Maturing));
+    using (var reread = Vault.Open(file, "second password"))
+        Check("the accounts are in the file", reread.Wallets[^1].Accounts.Where(x => x.Kept).Select(x => x.Name).SequenceEqual(["Savings", "Daily"]));
+    // The words alone, on another computer: all accounts with coins are there.
+    using var fifth = Vault.Create(Path.Combine(root, "fifth.dat"), "sixth password");
+    var s5 = new WalletService(fifth, node, net);
+    var racc = s5.Open(fifth.Add("Back", "ruby", vault.Entropy(acc.Info), true));
+    for (int i = 0; i < 50 && racc.Searching; i++) await s5.RefreshAsync();
+    await s5.RefreshAsync();
+    Check("the words bring the accounts with coins back", racc.Problem is null && racc.Accounts.Where(x => x.Total > 0).Select(x => (x.Address, x.Total)).Order().SequenceEqual(acc.Accounts.Where(x => x.Total > 0).Select(x => (x.Address, x.Total)).Order()) && racc.Activity.Count == acc.Activity.Count);
+
+    // The vault: an account whose payments need two signatures, see docs/VAULT.md.
+    var owner = s3.Open(vault.Add("With a vault", "ruby", RandomNumberGenerator.GetBytes(32), false));
+    await s3.RefreshAsync();
+    Check("a wallet does not show a vault that nobody asked for", s3.CanAddVault(owner) && owner.Accounts.Single() is { Vault: false });
+    var box = s3.AddVault(owner, "");
+    Check("a vault has an address that starts with gemrt2z", box is { Name: "Vault", Vault: true } && box.Address.StartsWith("gemrt2z") && !s3.CanAddVault(owner) && Error(() => s3.AddVault(owner, "")) != "");
+    long Has(string address) => owner.Accounts.FirstOrDefault(x => x.Address == address)?.Available ?? 0;
+    async Task Block() { await s3.ConfirmWaitingAsync(); await s3.RefreshAsync(); }
+    var daily = owner.FirstAddress;
+    await s3.SendAsync(c, await s3.PlanAsync(c, daily, 20 * Amount.Coin), "");
+    await Block();
+    await s3.SendAsync(owner, await s3.PlanAsync(owner, box.Address, 15 * Amount.Coin, from: daily), "");
+    await Block();
+    Check("an everyday account pays the own vault", Has(box.Address) == 15 * Amount.Coin && owner.Available - owner.Together == 15 * Amount.Coin && owner.Problem is null);
+    Check("the vault stays closed for a payment from all accounts", (await ErrorAsync(() => s3.PlanAsync(owner, stranger, 10 * Amount.Coin))).Contains("Not enough GEM") && (await s3.PlanAsync(owner, stranger, null)).Inputs.All(x => !x.Vault));
+    var open = await s3.PlanAsync(owner, daily, 5 * Amount.Coin, 2.5, from: box.Address);
+    var openId = await s3.SendAsync(owner, open, "from the vault");
+    var openEntry = await node.CallAsync("getmempoolentry", openId);
+    Check($"the vault pays an everyday account, {openEntry.GetProperty("vsize").GetInt64()} vbytes as planned", openEntry.GetProperty("vsize").GetInt64() == Transaction.VirtualSize(open.Inputs, open.Outputs.Count) && open.Inputs.All(x => x.Vault));
+    await s3.RefreshAsync();
+    var slowly = await s3.WaitingAsync(owner, openId);
+    Check("a payment from the vault can be sped up", slowly is { Value: 500000000, Change.Vault: true } && slowly.Fee == open.Fee);
+    var faster = await s3.PlanSpeedUpAsync(slowly!, 8);
+    var fasterId = await s3.SpeedUpAsync(owner, slowly!, faster);
+    await Block();
+    Check("the faster one is in a block, and the rest went back to the vault", Has(box.Address) == 10 * Amount.Coin - faster.Fee && (await node.CallAsync("gettransaction", owner.Info.Id, default, fasterId, true)).GetProperty("confirmations").GetInt32() == 1);
+    Check("its note and one line each way are shown", owner.Info.Notes[fasterId] == "from the vault" && owner.Activity.Take(2).All(x => x.TxId == fasterId && x.Value == 5 * Amount.Coin && x.Address == daily));
+    // Another wallet's vault, and back.
+    var friend = s3.Open(vault.Add("Friend", "ruby", RandomNumberGenerator.GetBytes(32), false));
+    await s3.RefreshAsync();
+    await s3.SendAsync(owner, await s3.PlanAsync(owner, friend.VaultAddress, 2 * Amount.Coin, from: box.Address), "");
+    await Block();
+    Check("a vault pays the vault of another wallet, which then shows it", friend.Accounts.Any(x => x is { Vault: true, Name: "Vault", Available: 200000000 }) && friend.Activity.Count == 1);
+    // Many small coins at once.
+    foreach (var round in Enumerable.Range(0, 2))
+    {
+        for (int i = 0; i < 17; i++) await s3.SendAsync(c, await s3.PlanAsync(c, box.Address, Amount.Coin / 10, 1), "");
+        await Block();
+    }
+    var everything = await s3.PlanAsync(owner, daily, null, from: box.Address);
+    var signing = Stopwatch.StartNew();
+    await s3.SendAsync(owner, everything, "");
+    Check($"the largest payment from a vault, 33 coins, goes out in {signing.Elapsed.TotalSeconds:0.0} s", everything.Inputs.Count == 33);
+    await Block();
+    Check("tickets of a vault need a validator too", await RefusedAsync(() => s3.PlanTicketAsync(owner, 100 * Amount.Coin, "7d", new string('0', 64), box.Address)) is var said && said.Contains("no such validator"));
+    var whole = await Task.Run(async () => { long all = 0; foreach (var one in owner.Accounts) all += (await s3.ChangesAsync(owner, one.Address)).Sum(x => x.Value) == one.Total ? 0 : 1; return all; });
+    Check("the changes of the vault add up to its balance", whole == 0);
+    // Thieves with one of the two keys.
+    await s3.SendAsync(c, await s3.PlanAsync(c, box.Address, 3 * Amount.Coin), "");
+    await Block();
+    Check("vault coins pay no contract", (await ErrorAsync(() => new ContractService(node, vault, net).PlanAsync(owner, CallKind.MoveIn, "", [], owner.Together + Amount.Coin, 1))).Contains("Not enough GEM") && owner.Available > owner.Together + 2 * Amount.Coin);
+    var goal = await s3.PlanAsync(owner, stranger, Amount.Coin, from: box.Address);
+    using (var k = vault.Keys(owner.Info))
+    using (var thief = new KeyTree(RandomNumberGenerator.GetBytes(32)))
+    {
+        byte[] Mix(byte[] first, byte[] second) => [.. first[..32], .. second[32..]];
+        foreach (var (what, mixed) in new[] { ("ML-DSA", Mix(k.VaultSeed(0), thief.VaultSeed(0))), ("SLH-DSA", Mix(thief.VaultSeed(0), k.VaultSeed(0))) })
+        {
+            var refused = false;
+            try { new Transaction(goal.Inputs, goal.Outputs).Sign(_ => [.. mixed]); } catch (CryptographicException) { refused = true; }
+            Check($"with the {what} key alone the wallet signs nothing", refused);
+        }
+        Check("the private key of a vault has both parts", s3.PrivateKeyOf(owner, box.Address) == Convert.ToHexStringLower(k.VaultSeed(0)));
+    }
+    // The words alone bring it back.
+    using var sixth = Vault.Create(Path.Combine(root, "sixth.dat"), "seventh password");
+    var s6 = new WalletService(sixth, node, net);
+    var restored = s6.Open(sixth.Add("Back", "ruby", vault.Entropy(owner.Info), true));
+    for (int i = 0; i < 50 && restored.Searching; i++) await s6.RefreshAsync();
+    await s6.RefreshAsync();
+    Check("the words bring the vault back with its coins", restored.Problem is null && restored.VaultAddress == box.Address && restored.Accounts.Single(x => x.Vault).Total == owner.Accounts.Single(x => x.Vault).Total && restored.Total == owner.Total);
 }
 catch (Exception e) { failed++; Console.WriteLine("FAIL  " + e); }
 finally { await node.StopAsync(); }

@@ -2,10 +2,12 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or https://opensource.org/license/mit/.
 
-// ML-DSA-44 for Bitgem Wallet on Android: org.bitgem.wallet.Mldsa. The same functions as bitgem-keys.dll on the PC.
-// Secret keys never leave this file: Kotlin passes the 32-byte seed and gets a public key or a checked signature.
+// ML-DSA-44 for Bitgem Wallet on Android: org.bitgem.wallet.Mldsa, and SLH-DSA for its vaults: org.bitgem.wallet.Slhdsa. The same functions as bitgem-keys.dll on the PC.
+// Secret keys never leave this file: Kotlin passes the seed and gets a public key or a checked signature.
 
 #include <bitgem/crypto/mldsa.h>
+#include <bitgem/crypto/slhdsa.h>
+#include <crypto/sha256.h>
 
 #include <jni.h>
 #include <cstdio>
@@ -79,4 +81,47 @@ extern "C" JNIEXPORT jboolean JNICALL Java_org_bitgem_wallet_Mldsa_verify(JNIEnv
     env->GetByteArrayRegion(hash, 0, 32, reinterpret_cast<jbyte*>(h.data()));
     env->GetByteArrayRegion(pub, 0, PUBLIC_KEY_SIZE, reinterpret_cast<jbyte*>(p.data()));
     return Verify(s, h, p) ? JNI_TRUE : JNI_FALSE;
+}
+
+namespace {
+using SlhPublic = std::array<unsigned char, slhdsa::PUBLIC_KEY_SIZE>;
+using SlhSecret = std::array<unsigned char, slhdsa::SECRET_KEY_SIZE>;
+
+bool SlhPair(JNIEnv* env, jbyteArray seed, SlhPublic& pub, SlhSecret& sec)
+{
+    // Signing is millions of SHA-256: use the instructions that the processor has for it.
+    [[maybe_unused]] static const auto how{SHA256AutoDetect()};
+    if (seed == nullptr || env->GetArrayLength(seed) != (jsize)slhdsa::SEED_SIZE) return false;
+    std::array<unsigned char, slhdsa::SEED_SIZE> s;
+    env->GetByteArrayRegion(seed, 0, s.size(), reinterpret_cast<jbyte*>(s.data()));
+    bool ok = slhdsa::KeyPairFromSeed(s, pub, sec);
+    std::memset(s.data(), 0, s.size());
+    return ok;
+}
+} // namespace
+
+extern "C" JNIEXPORT jbyteArray JNICALL Java_org_bitgem_wallet_Slhdsa_publicKey(JNIEnv* env, jclass, jbyteArray seed)
+{
+    SlhPublic pub;
+    SlhSecret sec;
+    bool ok = SlhPair(env, seed, pub, sec);
+    std::memset(sec.data(), 0, sec.size());
+    return ok ? Out(env, pub.data(), pub.size()) : nullptr;
+}
+
+/** Signs a 32-byte hash and checks the signature before giving it back. Null if anything fails. */
+extern "C" JNIEXPORT jbyteArray JNICALL Java_org_bitgem_wallet_Slhdsa_sign(JNIEnv* env, jclass, jbyteArray seed, jbyteArray hash)
+{
+    if (hash == nullptr || env->GetArrayLength(hash) != 32) return nullptr;
+    std::array<unsigned char, 32> h;
+    env->GetByteArrayRegion(hash, 0, 32, reinterpret_cast<jbyte*>(h.data()));
+    SlhPublic pub;
+    SlhSecret sec;
+    if (!SlhPair(env, seed, pub, sec)) { std::memset(sec.data(), 0, sec.size()); return nullptr; }
+    std::array<unsigned char, slhdsa::RANDOM_SIZE> random;
+    Random(random.data(), random.size());
+    std::array<unsigned char, slhdsa::SIGNATURE_SIZE> sig;
+    bool ok = slhdsa::Sign(sig, h, sec, random) && slhdsa::Verify(sig, h, pub);
+    std::memset(sec.data(), 0, sec.size());
+    return ok ? Out(env, sig.data(), sig.size()) : nullptr;
 }

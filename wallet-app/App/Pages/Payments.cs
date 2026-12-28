@@ -29,7 +29,7 @@ public partial class SendPage : UserControl, IRefresh
     public SendPage()
     {
         InitializeComponent();
-        _typing.Tick += async (_, _) => { _typing.Stop(); await PlanAsync(); };
+        _typing.Tick += async (_, _) => { _typing.Stop(); await PlanAsync(); Planned(); };
         Unloaded += (_, _) => _typing.Stop();
         Heading.Text = $"Send {_coin.Symbol}";
         Coins.Field(Pick, "Send");
@@ -55,15 +55,36 @@ public partial class SendPage : UserControl, IRefresh
             };
         }
         Clear();
+        Ready();
     }
+
+    partial void Ready();
+    partial void Refreshed(OpenWallet w);
+    partial void Cleared();
+    partial void Planned();
 
     public void Refresh()
     {
         var s = App.Session;
         if (s.Current is not { } w) return;
-        From.Text = w.Info.Name;
-        ValueHint.Text = s.Settings.HideBalances ? "" : _coin.IsGem ? $"{Amount.Format(w.Available)} GEM available" : w.Coins.TryGetValue(_coin.Id, out var v) ? $"{Units.Format(v, _coin.Decimals)} {_coin.Symbol} available" : "";
+        var account = Account;
+        From.Text = !_coin.IsGem ? w.Info.Name : account?.Name ?? (s.AllAccounts ? "All accounts" : w.Info.Name);
+        if (_coin.IsGem)
+        {
+            FromArea.Visibility = Visibility.Visible;
+            Accounts.Field(FromPick, w, true);
+        }
+        ValueHint.Text = s.Settings.HideBalances ? "" : _coin.IsGem ? $"{Amount.Format(account?.Available ?? w.Together)} GEM available{(account is null ? "" : $" in {account.Name}")}" : w.Coins.TryGetValue(_coin.Id, out var v) ? $"{Units.Format(v, _coin.Decimals)} {_coin.Symbol} available" : "";
         FeeHint(_other?.Extra ?? "");
+        Refreshed(w);
+    }
+
+    /// <summary>The account that pays, or null for all of them together.</summary>
+    private Account? Account => _coin.IsGem && !App.Session.AllAccounts ? App.Session.FromAccount : null;
+
+    private void ChooseFrom(object sender, RoutedEventArgs e)
+    {
+        if (App.Session.Current is { } w) Accounts.Choose(w, true, () => { if (_max) SetValue("All"); Refresh(); Again(); });
     }
 
     /// <summary>Which coin pays the fee of a token, and what is special about the fee of this payment.</summary>
@@ -81,9 +102,10 @@ public partial class SendPage : UserControl, IRefresh
         FeeHint("");
         Ok.IsEnabled = false;
         SumValue.Text = SumFee.Text = SumTotal.Text = "-";
-        CombineBox.Visibility = Visibility.Collapsed;
+        CombineBox.Visibility = LeftRow.Visibility = Visibility.Collapsed;
         Arrives.Text = _fees?.Arrives ?? "-";
         Error.Text = "";
+        Cleared();
     }
 
     private void Changed(object sender, TextChangedEventArgs e) { if (!_setting) Again(); }
@@ -108,14 +130,20 @@ public partial class SendPage : UserControl, IRefresh
                 if (!s.NodeReady) throw new WalletException("The Bitgem node is still starting. Try again in a moment.");
                 if (!_fees!.Known) { var (rates, quiet) = await service.RatesAsync(); if (round != _round) return; _fees.Show(rates, quiet); return; } // the node was not ready when the page opened
                 var rate = _fees.Rate ?? throw new WalletException(_fees.Problem);
-                var plan = await service.PlanAsync(w, address, value, rate);
+                var account = Account;
+                var plan = await service.PlanAsync(w, address, value, rate, from: account?.Address);
                 if (round != _round) return; // typed something else meanwhile
                 _gem = plan;
                 ShowCombined(plan);
-                _fees.SizeIs(Transaction.VirtualSize(plan.Inputs.Count, plan.Outputs.Count));
+                _fees.SizeIs(Transaction.VirtualSize(plan.Inputs, plan.Outputs.Count));
                 Arrives.Text = _fees.Arrives;
                 if (_max) SetValue(Amount.Format(plan.Value).Replace(",", ""));
                 (SumValue.Text, SumFee.Text, SumTotal.Text) = (Amount.Format(plan.Value), Amount.Format(plan.Fee), Amount.Format(plan.Total) + " GEM");
+                if (account is not null && !s.Settings.HideBalances)
+                {
+                    LeftRow.Visibility = Visibility.Visible;
+                    (LeftName.Text, Left.Text) = ($"Stays in {account.Name}", Amount.Short(Math.Max(0, account.Available - plan.Total)) + " GEM");
+                }
             }
             else if (_coin.IsBitcoin)
             {
@@ -158,8 +186,8 @@ public partial class SendPage : UserControl, IRefresh
         if (_coin.IsGem)
         {
             text = text.ToLowerInvariant();
-            Bech32m.Decode(text, Session.Net);
-            Say(service.Wallets.FirstOrDefault(o => o.Watches(text)), "Bitgem address, checked and valid");
+            var closed = Bech32m.Read(text, Session.Net).Vault;
+            Say(service.Wallets.FirstOrDefault(o => o.Watches(text)), closed ? "Bitgem vault address, checked and valid" : "Bitgem address, checked and valid");
             return text;
         }
         if (_coin.IsBitcoin)
@@ -179,7 +207,7 @@ public partial class SendPage : UserControl, IRefresh
         Say(service.Wallets.FirstOrDefault(o => o.AddressOn(_coin.Kind) == text), hint);
         return text;
 
-        void Say(OpenWallet? own, string other) => ToHint.Text = own is null ? other : own == w ? "This is an address of the same wallet" : $"This is your wallet {own.Info.Name}";
+        void Say(OpenWallet? own, string other) => ToHint.Text = own is null ? other : own == w ? w.NameOf(text) is { } name ? $"This is your account {name}" : "This is an address of the same wallet" : $"This is your wallet {own.Info.Name}";
     }
 
     /// <summary>How many of the wallet's addresses a payment takes coins from. More than one shows everyone that they have one owner (whitepaper section 11).</summary>
@@ -206,7 +234,12 @@ public partial class SendPage : UserControl, IRefresh
         var ask = s.Settings.AskBeforeSending;
         var box = new PasswordBox();
         var body = new StackPanel { Children = { new TextBox { Style = (Style)FindResource("Copyable"), Text = gem?.Address ?? coin?.Address ?? other!.To, FontSize = 13 } } };
-        body.Children.Add(Line("Network", _coin.NetworkName, 14));
+        // Who pays is fixed when the payment is made, whatever is chosen meanwhile.
+        var payers = gem?.Inputs.Select(i => i.AddressOn(Session.Net)).Distinct().ToList() ?? [];
+        s.OpenAccount = payers.Count == 1 ? payers[0] : null;
+        if (payers.Count == 1) body.Children.Add(Line("From", $"{w.NameOf(payers[0]) ?? w.Info.Name} · {ActivityRow.Brief(payers[0])}", 14));
+        else if (payers.Count > 1) body.Children.Add(Line("From", $"{payers.Count} of your accounts", 14));
+        body.Children.Add(Line("Network", _coin.NetworkName, payers.Count > 0 ? 6 : 14));
         body.Children.Add(Line(FeeName.Text, gem is not null ? Amount.Format(gem.Fee) + " GEM" : SumFee.Text, 6));
         if (!_coin.IsToken) body.Children.Add(Line("Total with fee", SumTotal.Text, 6));
         if (ask)
@@ -248,6 +281,7 @@ public partial class SendPage : UserControl, IRefresh
 
 public partial class ReceivePage : UserControl, IRefresh
 {
+    private const string Everyday = "Each account has its own address and balance. The address keeps working and never changes. Others can see that payments to one address belong together, so make a new address for what should stay apart.";
     private readonly Asset _coin = App.Session.Coin;
 
     public ReceivePage()
@@ -270,6 +304,11 @@ public partial class ReceivePage : UserControl, IRefresh
         {
             if (_coin.IsBitcoin) Title.Text = "Your new Bitcoin address";
             WarningText.Text = _coin.IsBitcoin ? $"Send only BTC on Bitcoin here. {(_coin.TestName.Length > 0 ? $"This is the test network {_coin.TestName}: do not send real coins." : "Coins sent over another network can be lost.")}" : "Only GEM can be sent to this address.";
+            if (_coin.IsGem)
+            {
+                Title.Text = "Your Bitgem address";
+                Advice.Text = Everyday;
+            }
             if (!key) return;
             Title.Text = "Your address";
             NewAddress.Visibility = Visibility.Collapsed;
@@ -280,8 +319,19 @@ public partial class ReceivePage : UserControl, IRefresh
     public void Refresh()
     {
         if (App.Session.Current is not { } w) return;
-        var address = _coin.IsGem ? w.ReceiveAddress : _coin.IsBitcoin ? w.BtcReceiveAddress : w.AddressOn(_coin.Kind);
+        if (_coin.IsGem && !w.Info.SingleKey)
+        {
+            OnArea.Visibility = Visibility.Visible;
+            Accounts.Field(OnPick, w, false);
+        }
+        var address = _coin.IsGem ? App.Session.OnAccount?.Address ?? w.FirstAddress : _coin.IsBitcoin ? w.BtcReceiveAddress : w.AddressOn(_coin.Kind);
         if (Address.Text != address) Address.Text = Qr.Text = address;
+        if (_coin.IsGem && w.VaultAddress.Length > 0)
+        {
+            var closed = App.Session.OnAccount?.Vault == true;
+            Title.Text = closed ? "Your vault address" : "Your Bitgem address";
+            Advice.Text = closed ? Accounts.AboutVault + " Older wallet programs cannot send to it yet." : Everyday;
+        }
     }
 
     private async void Copy(object sender, RoutedEventArgs e)
@@ -294,13 +344,19 @@ public partial class ReceivePage : UserControl, IRefresh
         MainWindow.Label(CopyButton, "Copy", "Copy address");
     }
 
+    private void ChooseOn(object sender, RoutedEventArgs e)
+    {
+        if (App.Session.Current is { } w) Accounts.Choose(w, false, Refresh);
+    }
+
     private void Next(object sender, RoutedEventArgs e)
     {
         Error.Text = "";
         var s = App.Session;
+        if (_coin.IsGem) { Accounts.New(Refresh); return; }
         try
         {
-            if (_coin.IsBitcoin) s.Btc!.NextAddress(s.Current!); else s.Service!.NextAddress(s.Current!);
+            s.Btc!.NextAddress(s.Current!);
             Refresh();
         }
         catch (WalletException x) { Error.Text = x.Message; }

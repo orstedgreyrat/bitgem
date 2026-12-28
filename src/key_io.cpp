@@ -18,6 +18,9 @@
 
 /// Maximum witness length for Bech32 addresses.
 static constexpr std::size_t BECH32_WITNESS_PROG_MAX_LEN = 40;
+/// Vault addresses, gem2z...: the digit after the network's letters, and the first symbol.
+static constexpr char VAULT_DIGIT{'2'};
+static constexpr unsigned char VAULT_SYMBOL{2};
 
 namespace {
 class DestinationEncoder
@@ -71,6 +74,14 @@ public:
         const std::vector<unsigned char>& program = id.GetWitnessProgram();
         if (id.GetWitnessVersion() < 1 || id.GetWitnessVersion() > 16 || program.size() < 2 || program.size() > 40) {
             return {};
+        }
+        if (id.GetWitnessVersion() == 5 && program.size() == WITNESS_V5_VAULT_SIZE) {
+            // A vault: bech32m with the prefix "gem2" and the symbol 2 ("z"), written without the "1" that
+            // always follows a prefix. So it reads gem2z... next to the gem1z... of one key.
+            std::vector<unsigned char> symbols = {VAULT_SYMBOL};
+            ConvertBits<8, 5, true>([&](unsigned char c) { symbols.push_back(c); }, program.begin(), program.end());
+            const std::string hrp{m_params.Bech32HRP() + VAULT_DIGIT};
+            return bech32::Encode(bech32::Encoding::BECH32M, hrp, symbols).erase(hrp.size(), 1);
         }
         std::vector<unsigned char> data = {(unsigned char)id.GetWitnessVersion()};
         data.reserve(1 + CeilDiv(program.size() * 8, 5u));
@@ -129,6 +140,21 @@ CTxDestination DecodeDestination(const std::string& str, const CChainParams& par
     }
 
     data.clear();
+    if (str.size() > params.Bech32HRP().size() && str[params.Bech32HRP().size()] == VAULT_DIGIT) {
+        // A vault, see the encoder: put the "1" back, then it is ordinary bech32m.
+        const std::string hrp{params.Bech32HRP() + VAULT_DIGIT};
+        const auto vault = bech32::Decode(std::string{str}.insert(hrp.size(), 1, '1'));
+        if (vault.encoding != bech32::Encoding::BECH32M || vault.hrp != hrp) {
+            error_str = "Invalid checksum or characters in a vault address";
+            return CNoDestination();
+        }
+        if (vault.data.empty() || vault.data[0] != VAULT_SYMBOL ||
+            !ConvertBits<5, 8, false>([&](unsigned char c) { data.push_back(c); }, vault.data.begin() + 1, vault.data.end()) || data.size() != WITNESS_V5_VAULT_SIZE) {
+            error_str = "Invalid or unsupported vault address";
+            return CNoDestination();
+        }
+        return WitnessUnknown{5, data};
+    }
     const auto dec = bech32::Decode(str);
     if (dec.encoding == bech32::Encoding::BECH32 || dec.encoding == bech32::Encoding::BECH32M) {
         if (dec.data.empty()) {
@@ -193,6 +219,12 @@ CTxDestination DecodeDestination(const std::string& str, const CChainParams& par
 
             if (data.size() < 2 || data.size() > BECH32_WITNESS_PROG_MAX_LEN) {
                 error_str = strprintf("Invalid Bech32 address program size (%d %s)", data.size(), byte_str);
+                return CNoDestination();
+            }
+
+            if (version == 5 && data.size() == WITNESS_V5_VAULT_SIZE) {
+                // One output has one address.
+                error_str = strprintf("A vault address starts with %s%c", params.Bech32HRP(), VAULT_DIGIT);
                 return CNoDestination();
             }
 

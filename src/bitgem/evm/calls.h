@@ -6,6 +6,7 @@
 #define BITGEM_EVM_CALLS_H
 
 #include <bitgem/evm/executor.h>
+#include <bitgem/finality/finality.h>
 #include <primitives/transaction.h>
 #include <script/script.h>
 
@@ -43,8 +44,8 @@ inline bool IsSettlement(const CTransaction& tx)
     return tx.vin.size() == 1 && tx.vin[0].prevout.hash.IsNull() && tx.vin[0].prevout.n == SETTLEMENT_INDEX;
 }
 
-/** Adds payments to ML-DSA key hashes: the daily rewards of validators (docs/FINALITY.md 12) follow the withdrawals. */
-void AddPayouts(std::vector<Withdrawal>& withdrawals, const std::vector<std::pair<uint256, CAmount>>& payouts);
+/** Adds payments to ML-DSA key hashes and vaults: the daily rewards of validators (docs/FINALITY.md 12) follow the withdrawals. */
+void AddPayouts(std::vector<Withdrawal>& withdrawals, const std::vector<std::pair<gemfinal::Owner, CAmount>>& payouts);
 /** The settlement transaction that pays these withdrawals in the block at this height. */
 CTransactionRef BuildSettlement(int height, const std::vector<Withdrawal>& withdrawals);
 

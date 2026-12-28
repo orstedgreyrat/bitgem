@@ -5,6 +5,7 @@
             <StackPanel>
                 <TextBlock Text="Coin and network" Style="{StaticResource Label}" />
                 <Button x:Name="Pick" Style="{StaticResource CoinField}" Margin="0,0,0,16" />
+                <StackPanel x:Name="FromArea" Visibility="Collapsed"><TextBlock Text="From account" Style="{StaticResource Label}" /><Button x:Name="FromPick" Style="{StaticResource CoinField}" Margin="0,0,0,16" Click="ChooseFrom" /></StackPanel>
                 <TextBlock Text="To" Style="{StaticResource Label}" />
                 <TextBox x:Name="To" FontFamily="{StaticResource Mono}" Height="62" TextWrapping="Wrap" MaxLength="120" Tag="Paste an address" TextChanged="Changed" AutomationProperties.Name="To address" />
                 <TextBlock x:Name="ToHint" Style="{StaticResource Hint}" MinHeight="17" />
@@ -24,6 +25,7 @@
                 <DockPanel x:Name="ArrivesRow" Margin="0,8" Visibility="Collapsed"><TextBlock Text="Arrives" Foreground="{DynamicResource Mute}" /><TextBlock x:Name="Arrives" TextAlignment="Right" /></DockPanel>
                 <TextBlock x:Name="FeeNote" Style="{StaticResource Hint}" Margin="0,2,0,8" />
                 <Border x:Name="TotalRow" BorderBrush="{DynamicResource Line}" BorderThickness="0,1,0,0" Margin="0,6,0,0" Padding="0,14,0,8"><DockPanel TextElement.FontWeight="SemiBold"><TextBlock Text="Total" /><TextBlock x:Name="SumTotal" TextAlignment="Right" Typography.NumeralAlignment="Tabular" /></DockPanel></Border>
+                <DockPanel x:Name="LeftRow" Margin="0,0,0,8" Visibility="Collapsed"><TextBlock x:Name="LeftName" Foreground="{DynamicResource Mute}" /><TextBlock x:Name="Left" TextAlignment="Right" Typography.NumeralAlignment="Tabular" /></DockPanel>
                 <TextBlock x:Name="Error" Style="{StaticResource Error}" Text="" Margin="0,8,0,0" />
                 <Border x:Name="CombineBox" Background="{DynamicResource WarnBg}" CornerRadius="8" Padding="14,10" Margin="0,8,0,0" Visibility="Collapsed"><TextBlock x:Name="CombineText" Foreground="{DynamicResource Warn}" TextWrapping="Wrap" /></Border>
                 <Button x:Name="Ok" Content="Review payment" Style="{StaticResource Primary}" Margin="0,12,0,0" IsEnabled="False" IsDefault="True" Click="Review" />

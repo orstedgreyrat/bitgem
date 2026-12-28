@@ -6,6 +6,7 @@
 #ifndef BITCOIN_NODE_MINER_H
 #define BITCOIN_NODE_MINER_H
 
+#include <bitgem/finality/finality.h>
 #include <consensus/amount.h>
 #include <node/mining_types.h>
 #include <primitives/block.h>
@@ -102,7 +103,7 @@ private:
     /** Add a tx to the block */
     void AddToBlock(const CTxMemPoolEntry& entry);
     /** Run the contract calls of the chosen transactions, add the settlement and the state root (bitgem/evm/calls.h). */
-    void RunContracts(const CBlockIndex* prev, const std::vector<std::pair<uint256, CAmount>>& payouts) EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
+    void RunContracts(const CBlockIndex* prev, const std::vector<std::pair<gemfinal::Owner, CAmount>>& payouts) EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
 
     // Methods for how to add transactions to a block.
     /** Add transactions based on chunk feerate

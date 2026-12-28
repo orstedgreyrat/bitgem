@@ -54,28 +54,39 @@ struct Reader {
     bool Done() const { return ok && rest.empty(); }
 };
 
-bool IsOwnerInput(const CTxOut& coin, const uint256& owner)
+/** The owner that an output pays to: gem1z... or gem2z... */
+std::optional<Owner> PaidTo(const CTxOut& out)
 {
     int version;
     std::vector<unsigned char> program;
-    return coin.scriptPubKey.IsWitnessProgram(version, program) && version == 2 && program.size() == 32 &&
-           std::equal(program.begin(), program.end(), owner.begin());
+    if (!out.scriptPubKey.IsWitnessProgram(version, program) || (version != 2 && version != 5) || program.size() != 32) return std::nullopt;
+    return Owner{uint256{program}, version == 5};
 }
+
+bool IsOwnerInput(const CTxOut& coin, const Owner& owner) { return PaidTo(coin) == owner; }
 
 } // namespace
 
-CScript LockScript(int end, const uint256& owner)
+CScript LockScript(int end, const Owner& owner)
 {
+    if (owner.vault) {
+        std::vector<unsigned char> height;
+        Put(height, static_cast<uint32_t>(end), 4);
+        return CScript(height.begin(), height.end());
+    }
     return CScript() << int64_t{end} << OP_CHECKLOCKTIMEVERIFY << OP_DROP << OP_DUP << OP_SHA256
-                     << std::vector<unsigned char>(owner.begin(), owner.end()) << OP_EQUALVERIFY << OP_CHECKSIG;
+                     << std::vector<unsigned char>(owner.key.begin(), owner.key.end()) << OP_EQUALVERIFY << OP_CHECKSIG;
 }
 
-CScript LockOutput(int end, const uint256& owner)
+CScript LockOutput(int end, const Owner& owner)
 {
     const CScript s = LockScript(end, owner);
     uint256 h;
-    CSHA256().Write(s.data(), s.size()).Finalize(h.begin());
-    return CScript() << OP_3 << std::vector<unsigned char>(h.begin(), h.end());
+    CSHA256 hasher;
+    hasher.Write(s.data(), s.size());
+    if (owner.vault) hasher.Write(owner.key.begin(), 32);
+    hasher.Finalize(h.begin());
+    return CScript() << (owner.vault ? OP_6 : OP_3) << std::vector<unsigned char>(h.begin(), h.end());
 }
 
 Id OutputId(const COutPoint& out)
@@ -114,12 +125,12 @@ std::optional<std::vector<unsigned char>> ReadRecord(const CScript& script)
     return all;
 }
 
-std::vector<unsigned char> TicketRecord(uint8_t vout, Lock lock, const Id& validator, int end, const uint256& owner)
+std::vector<unsigned char> TicketRecord(uint8_t vout, Lock lock, const Id& validator, int end, const Owner& owner)
 {
-    std::vector<unsigned char> r{static_cast<unsigned char>(Kind::TICKET), vout, static_cast<unsigned char>(lock)};
+    std::vector<unsigned char> r{static_cast<unsigned char>(Kind::TICKET), vout, static_cast<unsigned char>(static_cast<uint8_t>(lock) | (owner.vault ? OWNER_IS_VAULT : 0))};
     Put(r, validator);
     Put(r, static_cast<uint32_t>(end), 4);
-    Put(r, owner);
+    Put(r, owner.key);
     return r;
 }
 
@@ -135,15 +146,15 @@ std::vector<unsigned char> BondRecord(uint8_t vout, int commission_bp, int end, 
     return r;
 }
 
-std::vector<unsigned char> OpenBondRecord(uint8_t vout, int commission_bp, uint8_t period, bool renew, const uint256& owner, const uint256& payee,
+std::vector<unsigned char> OpenBondRecord(uint8_t vout, int commission_bp, uint8_t period, bool renew, const Owner& owner, const Owner& payee,
                                           std::span<const unsigned char> validator_key, std::span<const unsigned char> signature)
 {
     std::vector<unsigned char> r{static_cast<unsigned char>(Kind::OPEN_BOND), vout};
     Put(r, static_cast<uint32_t>(commission_bp), 2);
-    Put(r, period, 1);
+    Put(r, PeriodByte(period, owner, payee), 1);
     Put(r, renew ? 1 : 0, 1);
-    Put(r, owner);
-    Put(r, payee);
+    Put(r, owner.key);
+    Put(r, payee.key);
     Put(r, validator_key);
     Put(r, signature);
     return r;
@@ -261,11 +272,9 @@ void BeginBlock(Ledger& ledger, const CBlock& block, int height, const HashAt& h
     ledger.PayOut(height);
     const int prepared = ledger.PreparedHeight();
     if (!block.vtx.empty()) {
-        std::set<uint256> paid;
+        std::set<Owner> paid;
         for (const CTxOut& out : block.vtx[0]->vout) {
-            int version;
-            std::vector<unsigned char> program;
-            if (out.nValue > 0 && out.scriptPubKey.IsWitnessProgram(version, program) && version == 2 && program.size() == 32) paid.insert(uint256{program});
+            if (const auto to{PaidTo(out)}; to && out.nValue > 0) paid.insert(*to);
         }
         ledger.Mined(paid, height);
     }
@@ -320,10 +329,11 @@ CAmount ApplyTx(Ledger& ledger, const CTransaction& tx, std::span<const CTxOut> 
         const auto kind = static_cast<Kind>(r.Num(1));
         if (kind == Kind::TICKET) {
             const uint32_t n = r.Num(1);
-            const uint32_t lock = r.Num(1);
+            const uint32_t kind_of_lock = r.Num(1);
+            const uint32_t lock = kind_of_lock & ~uint32_t{OWNER_IS_VAULT};
             const Id validator = r.Hash();
             const int end = static_cast<int>(r.Num(4));
-            const uint256 owner = r.Hash();
+            const Owner owner{r.Hash(), (kind_of_lock & OWNER_IS_VAULT) != 0};
             if (!r.Done() || n >= tx.vout.size() || lock >= LOCK_BLOCKS.size()) continue;
             if (tx.vout[n].scriptPubKey != LockOutput(end, owner)) continue;
             ledger.AddTicket(OutputId(COutPoint{tx.GetHash(), n}), owner, tx.vout[n].nValue, static_cast<Lock>(lock), height, end, validator);
@@ -341,10 +351,11 @@ CAmount ApplyTx(Ledger& ledger, const CTransaction& tx, std::span<const CTxOut> 
         } else if (kind == Kind::OPEN_BOND) {
             const uint32_t n = r.Num(1);
             const int commission = static_cast<int>(r.Num(2));
-            const uint32_t period = r.Num(1);
+            const uint32_t kind_of_lock = r.Num(1);
+            const uint32_t period = kind_of_lock & ~uint32_t{OWNER_IS_VAULT | PAYEE_IS_VAULT};
             const uint32_t renew = r.Num(1);
-            const uint256 owner = r.Hash();
-            const uint256 payee = r.Hash();
+            const Owner owner{r.Hash(), (kind_of_lock & OWNER_IS_VAULT) != 0};
+            const Owner payee{r.Hash(), (kind_of_lock & PAYEE_IS_VAULT) != 0};
             const auto key = r.Take(KEY);
             const auto sig = r.Take(SIG);
             if (!r.Done() || renew > 1 || n >= tx.vout.size() || tx.vout[n].scriptPubKey != LockOutput(0, owner)) continue;

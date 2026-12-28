@@ -126,6 +126,7 @@ void ReadRegTestArgs(const ArgsManager& args, CChainParams::RegTestOptions& opti
     if (auto value = args.GetIntArg("-fastheight")) options.fast_height = static_cast<int>(*value);
     if (auto value = args.GetIntArg("-balancelistinterval")) options.balance_list_interval = static_cast<int>(*value);
     if (auto value = args.GetIntArg("-keepblocks")) options.keep_blocks = static_cast<int>(*value);
+    if (auto value = args.GetIntArg("-vaultheight")) options.vault_height = static_cast<int>(*value);
 
     HandleDeploymentArgs(args, options.dep_opts);
 }

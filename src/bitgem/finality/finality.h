@@ -12,6 +12,7 @@
 
 #include <array>
 #include <cstdint>
+#include <limits>
 #include <map>
 #include <optional>
 #include <set>
@@ -68,9 +69,34 @@ inline constexpr std::array<int64_t, 4> WEIGHT_TENTHS{10, 15, 20, 30};
 
 using Id = uint256;
 
+/**
+ * Who owns a ticket or a bond, or gets a reward: the SHA256 of an ML-DSA-44 public key (gem1z...), or of the two public
+ * keys of a vault (gem2z..., docs/VAULT.md). In records and in the saved ledger the kind is a high bit of a byte
+ * that is small otherwise, so everything without a vault is written as before there were vaults.
+ */
+struct Owner {
+    uint256 key;
+    bool vault{false};
+
+    Owner() = default;
+    Owner(const uint256& k, bool v = false) : key{k}, vault{v} {} // NOLINT(google-explicit-constructor)
+    int WitnessVersion() const { return vault ? 5 : 2; }
+    friend bool operator==(const Owner&, const Owner&) = default;
+    friend bool operator<(const Owner& a, const Owner& b) { return a.vault != b.vault ? b.vault : a.key < b.key; }
+};
+/** In the byte with the lock time of a ticket or a bond: its owner is a vault. */
+inline constexpr uint8_t OWNER_IS_VAULT{0x80};
+/** In the byte with the lock time of a bond: its reward goes to a vault. */
+inline constexpr uint8_t PAYEE_IS_VAULT{0x40};
+/** The byte with the lock time of an open bond. */
+inline uint8_t PeriodByte(uint8_t period, const Owner& owner, const Owner& payee)
+{
+    return period | (owner.vault ? OWNER_IS_VAULT : 0) | (payee.vault ? PAYEE_IS_VAULT : 0);
+}
+
 struct Ticket {
     Id id;                  //!< the locking output
-    uint256 owner;          //!< SHA256 of the owner's public key
+    Owner owner;
     CAmount amount{0};      //!< a whole number of tickets
     Lock lock{Lock::DAYS_7};
     int height{0};          //!< block that holds it
@@ -85,20 +111,21 @@ struct Ticket {
 
     template <typename Stream> void Serialize(Stream& s) const
     {
-        s << id << owner << amount << uint8_t(lock) << height << end << validator << counting << counted_with << ArithToUint256(snapshot) << earned << released;
+        s << id << owner.key << amount << uint8_t(uint8_t(lock) | (owner.vault ? OWNER_IS_VAULT : 0)) << height << end << validator << counting << counted_with << ArithToUint256(snapshot) << earned << released;
     }
     template <typename Stream> void Unserialize(Stream& s)
     {
         uint8_t l; uint256 snap;
-        s >> id >> owner >> amount >> l >> height >> end >> validator >> counting >> counted_with >> snap >> earned >> released;
-        lock = Lock{l}; snapshot = UintToArith256(snap);
+        s >> id >> owner.key >> amount >> l >> height >> end >> validator >> counting >> counted_with >> snap >> earned >> released;
+        owner.vault = l & OWNER_IS_VAULT;
+        lock = Lock(l & ~OWNER_IS_VAULT); snapshot = UintToArith256(snap);
     }
 };
 
 struct Validator {
     Id id;                  //!< SHA256 of the validator's public key
-    uint256 owner;          //!< SHA256 of the key that owns the bond
-    uint256 payee;          //!< SHA256 of the key that gets the daily reward of an open bond
+    Owner owner;            //!< of the bond
+    Owner payee;            //!< gets the daily reward of an open bond
     Id bond_output;
     CAmount bond{0};
     int commission_bp{0};
@@ -141,14 +168,17 @@ struct Validator {
 
     template <typename Stream> void Serialize(Stream& s) const
     {
-        s << id << owner << bond_output << bond << commission_bp << height << end << removed << released << earned << delegated << ArithToUint256(reward_per_weight) << signed_count << missed_count << open << period << renew << exit << mined << penalty << paid << payee << added << added_at;
+        s << id << owner.key << bond_output << bond << commission_bp << height << end << removed << released << earned << delegated << ArithToUint256(reward_per_weight) << signed_count << missed_count << open << PeriodByte(period, owner, payee) << renew << exit << mined << penalty << paid << payee.key << added << added_at;
         for (const CAmount day : recent) s << day;
     }
     template <typename Stream> void Unserialize(Stream& s)
     {
         uint256 r;
-        s >> id >> owner >> bond_output >> bond >> commission_bp >> height >> end >> removed >> released >> earned >> delegated >> r >> signed_count >> missed_count >> open >> period >> renew >> exit >> mined >> penalty >> paid >> payee >> added >> added_at;
+        s >> id >> owner.key >> bond_output >> bond >> commission_bp >> height >> end >> removed >> released >> earned >> delegated >> r >> signed_count >> missed_count >> open >> period >> renew >> exit >> mined >> penalty >> paid >> payee.key >> added >> added_at;
         for (CAmount& day : recent) s >> day;
+        owner.vault = period & OWNER_IS_VAULT;
+        payee.vault = period & PAYEE_IS_VAULT;
+        period &= ~(OWNER_IS_VAULT | PAYEE_IS_VAULT);
         reward_per_weight = UintToArith256(r);
     }
 };
@@ -158,7 +188,7 @@ std::vector<unsigned char> SealMessage(int height, const uint256& block_hash);
 /** Message a validator key signs to accept a bond. */
 std::vector<unsigned char> BondMessage(const uint256& owner, int commission_bp, int end);
 /** Message a validator key signs to accept an open bond. */
-std::vector<unsigned char> OpenBondMessage(const uint256& owner, const uint256& payee, int commission_bp, uint8_t period, bool renew);
+std::vector<unsigned char> OpenBondMessage(const Owner& owner, const Owner& payee, int commission_bp, uint8_t period, bool renew);
 /** Message a validator key signs to choose its name. `count` grows with every change, so an old name cannot be put back by others. */
 std::vector<unsigned char> NameMessage(uint32_t count, std::string_view name);
 /** Longest validator name. */
@@ -175,7 +205,7 @@ public:
     // Stake. Each returns false when the rules refuse it.
     bool AddValidator(const Id& id, const uint256& owner, const Id& bond_output, CAmount bond, int commission_bp, int height, int end);
     /** A bond locked for BOND_BLOCKS[period], which its owner may redeem at any time. The daily reward goes to `payee`. */
-    bool AddOpenValidator(const Id& id, const uint256& owner, const uint256& payee, const Id& bond_output, CAmount bond, int commission_bp, int height, uint8_t period, bool renew);
+    bool AddOpenValidator(const Id& id, const Owner& owner, const Owner& payee, const Id& bond_output, CAmount bond, int commission_bp, int height, uint8_t period, bool renew);
     /**
      * The bond moves to a new output with at least one ticket price more. What was added counts from the first checkpoint
      * WAIT_BLOCKS later, and the whole bond is locked again for its lock time from this height: otherwise GEM added
@@ -186,7 +216,7 @@ public:
     /** Whether an open bond is locked again at its end. It can be stopped until RELEASE_BLOCKS before the end. */
     bool SetRenew(const Id& validator, bool renew, int height);
     /** The coinbase of the block at this height pays these keys: a validator has to be a miner, alone or in a pool. */
-    void Mined(const std::set<uint256>& owners, int height);
+    void Mined(const std::set<Owner>& owners, int height);
     /**
      * The owner wants the bond back. It stops counting at the next checkpoint
      * and can be spent RELEASE_BLOCKS later. Before the end of its lock this
@@ -197,7 +227,7 @@ public:
     bool MaySpend(const Id& output, int height) const;
     /** Locks open bonds again whose lock ends at this height and that want it. */
     void Renew(int height);
-    bool AddTicket(const Id& id, const uint256& owner, CAmount amount, Lock lock, int height, int end, const Id& validator);
+    bool AddTicket(const Id& id, const Owner& owner, CAmount amount, Lock lock, int height, int end, const Id& validator);
     /**
      * Give a validator a name. One name belongs to one validator, the first that asked for it; capitals, spaces and dashes
      * do not make another name. Names only help people to choose: they change no vote, reward or block.
@@ -214,7 +244,7 @@ public:
     /** A ticket or bond output is spent: its reward, which the spending transaction may add to its outputs, less the penalty of an early bond (so it can be below zero). */
     CAmount Release(const Id& output, int height);
     /** What the block at this height pays: the payees of bonds and their amounts, in the order of the validators. Empty but once a day. */
-    std::vector<std::pair<uint256, CAmount>> Payouts(int height) const;
+    std::vector<std::pair<Owner, CAmount>> Payouts(int height) const;
     /** Takes these payouts from the ledger and begins a new day. Called for every block, before anything else in it. */
     void PayOut(int height);
     /** Reward that spending this output would release now, without spending it. */
@@ -273,6 +303,8 @@ public:
     /** First height with open bonds. */
     void SetOpenBondHeight(int height) { m_open_bond_height = height; }
     int OpenBondHeight() const { return m_open_bond_height; }
+    /** First height at which a vault can own tickets and bonds and get rewards. Not saved: every user of a ledger sets it. */
+    void SetVaultHeight(int height) { m_vault_height = height; }
     /** Penalties that the next final checkpoint pays to its signers and their tickets. */
     CAmount Pot() const { return m_pot; }
 
@@ -301,6 +333,7 @@ private:
     CAmount m_unminted{0};
     int64_t m_start_tickets{START_TICKETS};
     int m_open_bond_height{0};
+    int m_vault_height{std::numeric_limits<int>::max()};
     CAmount m_pot{0};
     //! Names with their count. Not serialized: the ledger's hash is in blocks, and names are no rule. A node that started
     //! from a balance list knows the names given after it.

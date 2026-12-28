@@ -3,6 +3,10 @@
     <FontFamily x:Key="Display">Segoe UI Variable Display, Segoe UI</FontFamily>
     <FontFamily x:Key="Mono">Cascadia Mono, Consolas</FontFamily>
 
+    <CornerRadius x:Key="RoundButton">6</CornerRadius>
+    <CornerRadius x:Key="RoundField">6</CornerRadius>
+    <CornerRadius x:Key="RoundBox">10</CornerRadius>
+
     <Geometry x:Key="IconHome">M3,9.5 L10,3 L17,9.5 V17 H12 V13 H8 V17 H3 Z</Geometry>
     <Geometry x:Key="IconSend">M5,15 L15,5 M7,5 H15 V13</Geometry>
     <Geometry x:Key="IconReceive">M15,5 L5,15 M5,7 V15 H13</Geometry>
@@ -38,7 +42,7 @@
         <Setter Property="Foreground" Value="{DynamicResource Bad}" /><Setter Property="TextWrapping" Value="Wrap" /><Setter Property="Margin" Value="0,0,0,14" /><Setter Property="AutomationProperties.LiveSetting" Value="Assertive" />
         <Style.Triggers><Trigger Property="Text" Value=""><Setter Property="Visibility" Value="Collapsed" /></Trigger></Style.Triggers>
     </Style>
-    <Style x:Key="Box" TargetType="Border"><Setter Property="Background" Value="{DynamicResource Card}" /><Setter Property="BorderBrush" Value="{DynamicResource Line}" /><Setter Property="BorderThickness" Value="1" /><Setter Property="CornerRadius" Value="10" /><Setter Property="Padding" Value="20" /></Style>
+    <Style x:Key="Box" TargetType="Border"><Setter Property="Background" Value="{DynamicResource Card}" /><Setter Property="BorderBrush" Value="{DynamicResource Line}" /><Setter Property="BorderThickness" Value="1" /><Setter Property="CornerRadius" Value="{DynamicResource RoundBox}" /><Setter Property="Padding" Value="20" /></Style>
 
     <Style TargetType="Button">
         <Setter Property="Height" Value="38" /><Setter Property="Padding" Value="18,0" /><Setter Property="FontWeight" Value="SemiBold" /><Setter Property="Cursor" Value="Hand" />
@@ -46,8 +50,8 @@
         <Setter Property="HorizontalContentAlignment" Value="Center" /><Setter Property="FocusVisualStyle" Value="{StaticResource Focus}" />
         <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
             <Grid>
-                <Border x:Name="B" CornerRadius="6" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" />
-                <Border x:Name="O" CornerRadius="6" Background="{DynamicResource Hover}" Opacity="0" />
+                <Border x:Name="B" CornerRadius="{DynamicResource RoundButton}" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" />
+                <Border x:Name="O" CornerRadius="{DynamicResource RoundButton}" Background="{DynamicResource Hover}" Opacity="0" />
                 <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center" />
             </Grid>
             <ControlTemplate.Triggers>
@@ -60,8 +64,8 @@
         <Setter Property="Background" Value="{DynamicResource Brand}" /><Setter Property="Foreground" Value="{DynamicResource BrandInk}" /><Setter Property="BorderThickness" Value="0" />
         <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
             <Grid>
-                <Border CornerRadius="6" Background="{TemplateBinding Background}" />
-                <Border x:Name="O" CornerRadius="6" Background="White" Opacity="0" />
+                <Border CornerRadius="{DynamicResource RoundButton}" Background="{TemplateBinding Background}" />
+                <Border x:Name="O" CornerRadius="{DynamicResource RoundButton}" Background="White" Opacity="0" />
                 <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="Center" VerticalAlignment="Center" />
             </Grid>
             <ControlTemplate.Triggers>
@@ -73,7 +77,7 @@
     <Style x:Key="Link" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}"><Setter Property="Background" Value="Transparent" /><Setter Property="BorderThickness" Value="0" /><Setter Property="Foreground" Value="{DynamicResource In}" /><Setter Property="Padding" Value="8,0" /></Style>
     <Style x:Key="OnColor" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}"><Setter Property="Background" Value="White" /><Setter Property="Foreground" Value="#0a3326" /><Setter Property="BorderThickness" Value="0" /><Setter Property="MinWidth" Value="120" />
         <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
-            <Border x:Name="B" CornerRadius="6" Background="White"><ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="Center" VerticalAlignment="Center" /></Border>
+            <Border x:Name="B" CornerRadius="{DynamicResource RoundButton}" Background="White"><ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="Center" VerticalAlignment="Center" /></Border>
             <ControlTemplate.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter TargetName="B" Property="Background" Value="#e3f2ec" /></Trigger></ControlTemplate.Triggers>
         </ControlTemplate></Setter.Value></Setter>
     </Style>
@@ -81,7 +85,7 @@
     <Style x:Key="Nav" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
         <Setter Property="FontWeight" Value="Normal" /><Setter Property="Margin" Value="0,0,0,2" /><Setter Property="Padding" Value="11,0" /><Setter Property="HorizontalContentAlignment" Value="Left" />
         <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
-            <Grid><Border x:Name="B" CornerRadius="6" Background="Transparent" /><Border x:Name="M" Width="3" Height="16" CornerRadius="2" HorizontalAlignment="Left" Background="{DynamicResource Brand}" Visibility="Collapsed" /><ContentPresenter Margin="{TemplateBinding Padding}" VerticalAlignment="Center" /></Grid>
+            <Grid><Border x:Name="B" CornerRadius="{DynamicResource RoundButton}" Background="Transparent" /><Border x:Name="M" Width="3" Height="16" CornerRadius="2" HorizontalAlignment="Left" Background="{DynamicResource Brand}" Visibility="Collapsed" /><ContentPresenter Margin="{TemplateBinding Padding}" VerticalAlignment="Center" /></Grid>
             <ControlTemplate.Triggers>
                 <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="B" Property="Background" Value="{DynamicResource Hover}" /></Trigger>
                 <Trigger Property="Tag" Value="on"><Setter TargetName="B" Property="Background" Value="{DynamicResource Hover}" /><Setter TargetName="M" Property="Visibility" Value="Visible" /><Setter Property="FontWeight" Value="SemiBold" /></Trigger>
@@ -128,7 +132,7 @@
     </Style>
 
     <ControlTemplate x:Key="FieldTemplate" TargetType="Control">
-        <Border x:Name="B" CornerRadius="6" Background="{DynamicResource Field}" BorderBrush="{DynamicResource Line}" BorderThickness="1">
+        <Border x:Name="B" CornerRadius="{DynamicResource RoundField}" Background="{DynamicResource Field}" BorderBrush="{DynamicResource Line}" BorderThickness="1">
             <Grid>
                 <Border x:Name="U" CornerRadius="0,0,5,5" BorderThickness="0,0,0,2" BorderBrush="{DynamicResource Mute}" Margin="-1" IsHitTestVisible="False" />
                 <TextBlock x:Name="P" Text="{TemplateBinding Tag}" Foreground="{DynamicResource Mute}" Margin="13,8" VerticalAlignment="{TemplateBinding VerticalContentAlignment}" IsHitTestVisible="False" Visibility="Collapsed" />
@@ -168,7 +172,7 @@
         <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ComboBox">
             <Grid>
                 <ToggleButton Focusable="False" IsChecked="{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}">
-                    <ToggleButton.Template><ControlTemplate TargetType="ToggleButton"><Border CornerRadius="6" Background="{DynamicResource Card}" BorderBrush="{DynamicResource Line}" BorderThickness="1" Cursor="Hand"><Path Data="{StaticResource IconDown}" Style="{StaticResource Icon}" Stroke="{DynamicResource Ink}" HorizontalAlignment="Right" Margin="0,0,8,0" /></Border></ControlTemplate></ToggleButton.Template>
+                    <ToggleButton.Template><ControlTemplate TargetType="ToggleButton"><Border CornerRadius="{DynamicResource RoundField}" Background="{DynamicResource Card}" BorderBrush="{DynamicResource Line}" BorderThickness="1" Cursor="Hand"><Path Data="{StaticResource IconDown}" Style="{StaticResource Icon}" Stroke="{DynamicResource Ink}" HorizontalAlignment="Right" Margin="0,0,8,0" /></Border></ControlTemplate></ToggleButton.Template>
                 </ToggleButton>
                 <ContentPresenter Content="{TemplateBinding SelectionBoxItem}" Margin="12,0,32,0" VerticalAlignment="Center" IsHitTestVisible="False" />
                 <Popup IsOpen="{TemplateBinding IsDropDownOpen}" AllowsTransparency="True" Placement="Bottom" VerticalOffset="4" Focusable="False">

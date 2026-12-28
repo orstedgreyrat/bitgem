@@ -86,6 +86,10 @@ class Vault(context: Context, val id: String) {
     var bond: String?
         get() = p.getString("bond", null)
         set(v) { p.edit().putString("bond", v).commit() }
+    /** The address of this wallet's vault (gem2z...), which takes a moment to make. Empty: not made yet. The keys come from the recovery words. */
+    var box: String
+        get() = p.getString("box:${NET.chain}", "")!!
+        set(v) = p.edit().putString("box:${NET.chain}", v).apply()
     /** Payments this phone sent that may not be in a block yet: their change can be spent at once. */
     var sent: Set<String>
         get() = p.getStringSet("sent", emptySet())!!

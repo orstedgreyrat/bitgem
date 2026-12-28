@@ -6,24 +6,46 @@ package org.bitgem.wallet
 
 import java.io.ByteArrayOutputStream
 
-class TxInput(val txId: String, val vout: Int, val value: Long, val keyHash: ByteArray)
-/** Pays an address, or an output script of another kind when [raw] is given. */
-class TxOutput(val value: Long, val keyHash: ByteArray, val raw: ByteArray? = null)
+/** With [vault] a coin of a vault, and [keyHash] the hash of its two keys. */
+class TxInput(val txId: String, val vout: Int, val value: Long, val keyHash: ByteArray, val vault: Boolean = false)
+/** Pays an address, a vault with [vault], or an output script of another kind when [raw] is given. */
+class TxOutput(val value: Long, val keyHash: ByteArray, val raw: ByteArray? = null, val vault: Boolean = false)
 
-/** A payment from ML-DSA outputs to ML-DSA outputs, byte for byte as Core/Transaction.cs. */
+/** A payment from and to ML-DSA keys and vaults, byte for byte as Core/Transaction.cs. */
 class Transaction(private val inputs: List<TxInput>, private val outputs: List<TxOutput>) {
 
     fun signatureHash(input: Int): ByteArray {
         val w = Writer()
-        w.bytes(TAG_HASH).bytes(TAG_HASH)
+        val tag = if (inputs[input].vault) VAULT_TAG_HASH else TAG_HASH
+        w.bytes(tag).bytes(tag)
         w.byte(0).byte(0).u32(VERSION).u32(LOCK_TIME) // epoch, SIGHASH_DEFAULT
         w.bytes(hash { s -> inputs.forEach { outPoint(s, it) } })
         w.bytes(hash { s -> inputs.forEach { s.u64(it.value) } })
-        w.bytes(hash { s -> inputs.forEach { script(s, it.keyHash) } })
+        w.bytes(hash { s -> inputs.forEach { script(s, it.keyHash, it.vault) } })
         w.bytes(hash { s -> inputs.forEach { _ -> s.u32(SEQUENCE) } })
         w.bytes(hash { s -> outputs.forEach { output(s, it) } })
         w.byte(0).u32(input.toLong()) // key path, no annex
         return sha256(w.toByteArray())
+    }
+
+    /** The four items that spend each coin of a vault: both signatures with their public keys. One takes about a second, so several are made at once. */
+    private fun signVaults(seedOf: (TxInput) -> ByteArray): Map<Int, List<ByteArray>> {
+        val which = inputs.indices.filter { inputs[it].vault }
+        if (which.isEmpty()) return emptyMap()
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(minOf(which.size, maxOf(1, Runtime.getRuntime().availableProcessors() / 2)))
+        try {
+            return which.associateWith { n ->
+                pool.submit(java.util.concurrent.Callable {
+                    val seed = seedOf(inputs[n]); val a = seed.copyOf(Mldsa.SEED_SIZE); val b = seed.copyOfRange(Mldsa.SEED_SIZE, seed.size)
+                    try {
+                        val hash = signatureHash(n)
+                        val one = Mldsa.publicKey(a) ?: throw IllegalStateException("Key generation failed"); val two = Slhdsa.publicKey(b) ?: throw IllegalStateException("Key generation failed")
+                        if (!sha256(one, two).contentEquals(inputs[n].keyHash)) throw IllegalStateException("Wrong keys for an input")
+                        listOf(Mldsa.sign(a, hash) ?: throw IllegalStateException("Signing failed"), one, Slhdsa.sign(b, hash) ?: throw IllegalStateException("Signing failed"), two)
+                    } finally { seed.wipe(); a.wipe(); b.wipe() }
+                })
+            }.mapValues { it.value.get() }
+        } finally { pool.shutdownNow() }
     }
 
     /** The signed transaction. [seedOf] gives the key seed of an input; the seed is wiped after use. */
@@ -33,7 +55,13 @@ class Transaction(private val inputs: List<TxInput>, private val outputs: List<T
         for (i in inputs) { outPoint(w, i); w.byte(0).u32(SEQUENCE) }
         w.compact(outputs.size.toLong())
         for (o in outputs) output(w, o)
+        val vaults = signVaults(seedOf)
         inputs.forEachIndexed { n, input ->
+            vaults[n]?.let { items ->
+                w.compact(items.size.toLong())
+                items.forEach { w.compact(it.size.toLong()).bytes(it) }
+                return@forEachIndexed
+            }
             val seed = seedOf(input)
             try {
                 val pub = Mldsa.publicKey(seed) ?: throw IllegalStateException("Key generation failed")
@@ -46,8 +74,8 @@ class Transaction(private val inputs: List<TxInput>, private val outputs: List<T
     }
 
     private fun outPoint(w: Writer, i: TxInput) { w.bytes(i.txId.unhex().reversedArray()).u32(i.vout.toLong()) }
-    private fun output(w: Writer, o: TxOutput) { w.u64(o.value); if (o.raw == null) script(w, o.keyHash) else w.compact(o.raw.size.toLong()).bytes(o.raw) }
-    private fun script(w: Writer, keyHash: ByteArray) { w.byte(34).byte(0x52).byte(32).bytes(keyHash) }
+    private fun output(w: Writer, o: TxOutput) { w.u64(o.value); if (o.raw == null) script(w, o.keyHash, o.vault) else w.compact(o.raw.size.toLong()).bytes(o.raw) }
+    private fun script(w: Writer, keyHash: ByteArray, vault: Boolean) { w.byte(34).byte(if (vault) 0x55 else 0x52).byte(32).bytes(keyHash) }
     private fun hash(write: (Writer) -> Unit): ByteArray { val w = Writer(); write(w); return sha256(w.toByteArray()) }
 
     class Writer {
@@ -64,14 +92,16 @@ class Transaction(private val inputs: List<TxInput>, private val outputs: List<T
     companion object {
         // The signature message is the one of BIP 341 with its own tag, see src/script/interpreter.cpp.
         private val TAG_HASH = sha256("Bitgem/MLDSASighash".toByteArray())
+        private val VAULT_TAG_HASH = sha256("Bitgem/VaultSighash".toByteArray())
         private const val VERSION = 2L
         private const val SEQUENCE = 0xfffffffdL
         private const val LOCK_TIME = 0L
 
         /** Size used for fees, rounded up: the witness counts at a quarter. */
-        fun virtualSize(inputs: Int, outputs: Int): Long {
+        fun virtualSize(inputs: Int, outputs: Int, vault: Boolean = false): Long {
             val basis = 4 + 1 + 41L * inputs + 1 + 43L * outputs + 4
-            val witness = 2 + (1 + 3 + Mldsa.SIGNATURE_SIZE + 3 + Mldsa.PUBLIC_KEY_SIZE).toLong() * inputs
+            val each = 1 + 3 + Mldsa.SIGNATURE_SIZE + 3 + Mldsa.PUBLIC_KEY_SIZE + if (vault) 3 + Slhdsa.SIGNATURE_SIZE + 1 + Slhdsa.PUBLIC_KEY_SIZE else 0
+            val witness = 2 + each.toLong() * inputs
             return (basis * 4 + witness + 3) / 4
         }
     }

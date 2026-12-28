@@ -70,6 +70,8 @@ public sealed class MinerWallet(string folder, Node node, Network net)
     private async Task<GemBalance> ReadAsync(string address, bool alone)
     {
         string? id = null;
+        // A vault pays for itself: the other coins of its wallet do not count.
+        alone |= Bech32m.IsVault(address, net);
         if (!alone && !_ids.TryGetValue(address, out id) && (id = await FindAsync(address)) is not null) _ids[address] = id;
         if (id is not null)
         {
@@ -102,12 +104,21 @@ public sealed class MinerWallet(string folder, Node node, Network net)
 
     private string AddressOf(Vault v, WalletInfo w) { using var k = v.Keys(w); return k.Address(0, 0, net); }
 
-    /// <summary>The wallets with GEM and the address of each for bonds and rewards (WalletService.StakeOwner).</summary>
+    /// <summary>The vault of a wallet that has one in its list of accounts, or null.</summary>
+    private string? VaultOf(Vault v, WalletInfo w)
+    {
+        if (!net.Vaults || w.SingleKey) return null;
+        using var k = v.Keys(w);
+        var address = Bech32m.IsVault(w.VaultAddress, net) ? w.VaultAddress : k.VaultAddress(0, net);
+        return w.Accounts.Any(a => a.Address == address) ? address : null;
+    }
+
+    /// <summary>The wallets with GEM and the address of each for bonds and rewards (WalletService.StakeOwner), and their vaults.</summary>
     public Task<List<(string Name, string Address)>> AddressesAsync(string password) => Task.Run(async () =>
     {
         if (Far is { } far) return [.. (await far.Link.CallAsync("w.addresses", password)).EnumerateArray().Select(w => (w[0].GetString()!, w[1].GetString()!))];
         using var v = Vault.Open(FilePath, password);
-        return v.Wallets.Where(w => w.HasGem).Select(w => (w.Name, AddressOf(v, w))).ToList();
+        return v.Wallets.Where(w => w.HasGem).SelectMany(w => VaultOf(v, w) is { } box ? new[] { (w.Name, AddressOf(v, w)), (w.Name + " · Vault", box) } : [(w.Name, AddressOf(v, w))]).ToList();
     });
 
     /// <summary>Adds a wallet and gives its address. Words or a key that are here already give the wallet that has them.</summary>
@@ -173,7 +184,7 @@ public sealed class MinerWallet(string folder, Node node, Network net)
         var v = await Task.Run(() => Vault.Open(FilePath, password), stop);
         try
         {
-            var info = v.Wallets.FirstOrDefault(w => w.HasGem && AddressOf(v, w) == address) ?? throw new WalletException("The connected wallet is not on this computer any more. Press Connected, disconnect it, and connect another one.");
+            var info = v.Wallets.FirstOrDefault(w => w.HasGem && (AddressOf(v, w) == address || VaultOf(v, w) == address)) ?? throw new WalletException("The connected wallet is not on this computer any more. Press Connected, disconnect it, and connect another one.");
             var service = new WalletService(v, node, net);
             var w = await Task.Run(() => service.Open(info), stop);
             while (true)

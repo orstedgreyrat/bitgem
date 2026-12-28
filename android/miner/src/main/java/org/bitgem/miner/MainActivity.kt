@@ -5,6 +5,7 @@
 package org.bitgem.miner
 
 import android.Manifest
+import android.content.pm.ApplicationInfo
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -33,7 +34,13 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
 // The colours of Bitgem Miner on the PC (light).
@@ -51,6 +58,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
+        if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) intent.getStringExtra("net")?.let { Prefs.practice(it, intent.getStringExtra("seed") ?: "") }
         val prefs = Prefs(this)
         if (prefs.wanted && MinerState.ui.value.phase == Phase.Off) MiningService.start(this)
         setContent {
@@ -96,20 +104,27 @@ private fun MainScreen(prefs: Prefs, openSettings: () -> Unit) {
     val ui by MinerState.ui.collectAsStateWithLifecycle()
     val context = LocalContext.current
     var aloneNote by remember { mutableStateOf(false) }
+    // The page Mine pool shows before a pool is joined too. Then the phone goes on as it is.
+    var poolPage by remember { mutableStateOf(prefs.inPool) }
+    var joined by remember { mutableStateOf(prefs.pool) }
+    val choose = poolPage && joined == null
     val on = ui.phase != Phase.Off
     val mining = ui.phase == Phase.Mining
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp)) {
         Header("Bitgem Miner", action = "Settings", onAction = openSettings)
         Spacer(Modifier.height(8.dp))
-        Segment(listOf("Mine alone", "Mine together"), 1, listOf(false, true)) { aloneNote = it == 0 }
-        if (aloneNote) Text("Mining alone needs a Bitgem node. On a phone, use Mine together; Bitgem Miner on a PC can mine alone.", color = Mute, style = small, modifier = Modifier.padding(top = 6.dp))
+        Segment(listOf("Mine alone", "Mine together", "Mine pool"), if (poolPage) 2 else 1, listOf(false, true, true)) {
+            aloneNote = it == 0
+            if (it > 0) { poolPage = it == 2; prefs.inPool = poolPage && joined != null }
+        }
+        if (aloneNote) Text("Mining alone needs a Bitgem node. On a phone, use Mine together or Mine pool; Bitgem Miner on a PC can mine alone.", color = Mute, style = small, modifier = Modifier.padding(top = 6.dp))
         Spacer(Modifier.height(12.dp))
         val warm = mining || ui.phase == Phase.Preparing
         Column(Modifier.fillMaxWidth().height(170.dp).clip(RoundedCornerShape(14.dp)).background(if (warm) Gold else Line).padding(16.dp)) {
             val fg = if (warm) Color.White else Ink
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (mining) Box(Modifier.size(8.dp).clip(RoundedCornerShape(4.dp)).background(Color.White))
-                Text(if (on) ui.why else "Not mining", color = fg, style = small, modifier = Modifier.padding(start = if (mining) 7.dp else 0.dp))
+                Text(if (on) (if (choose) "Mining together · join a pool below to change" else ui.why) else if (choose) "Join a pool below to start" else "Not mining", color = fg, style = small, modifier = Modifier.padding(start = if (mining) 7.dp else 0.dp))
             }
             Row(verticalAlignment = Alignment.Bottom) {
                 Text("%,.0f".format(ui.speed), color = if (warm) Color.White else Mute, fontSize = 36.sp, fontWeight = FontWeight.Medium)
@@ -123,8 +138,8 @@ private fun MainScreen(prefs: Prefs, openSettings: () -> Unit) {
             Text(sub, color = if (warm) OnGoldSoft else Mute, style = small, fontFamily = FontFamily.Monospace)
             Spacer(Modifier.weight(1f))
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
-                Box(Modifier.width(92.dp).clip(RoundedCornerShape(8.dp)).background(Color.White).clickable { if (on) MiningService.stop(context) else MiningService.start(context) }.padding(vertical = 9.dp), contentAlignment = Alignment.Center) {
-                    Text(if (on) "Stop" else "Start", color = StartInk, fontWeight = FontWeight.Medium, fontSize = 15.sp)
+                Box(Modifier.width(92.dp).clip(RoundedCornerShape(8.dp)).background(if (choose && !on) Color.White.copy(alpha = 0.5f) else Color.White).clickable(enabled = on || !choose) { if (on) MiningService.stop(context) else MiningService.start(context) }.padding(vertical = 9.dp), contentAlignment = Alignment.Center) {
+                    Text(if (on) "Stop" else "Start", color = if (choose && !on) Mute else StartInk, fontWeight = FontWeight.Medium, fontSize = 15.sp)
                 }
                 Spacer(Modifier.weight(1f))
                 Column(horizontalAlignment = Alignment.End) {
@@ -142,6 +157,7 @@ private fun MainScreen(prefs: Prefs, openSettings: () -> Unit) {
             Box(Modifier.width(1.dp).fillMaxHeight().background(Line))
             Stat("Your part", if (w == null) "–" else "%.2f%%".format(w.part * 100), Modifier.weight(1f))
         }
+        if (poolPage) PoolList(joined, listOf(prefs.helper)) { prefs.pool = it; prefs.inPool = true; joined = it }
         Text("Shares you found", fontWeight = FontWeight.Medium, fontSize = 16.sp, modifier = Modifier.padding(top = 18.dp, bottom = 4.dp))
         if (ui.events.isEmpty()) Text("None yet. A share counts for 6 hours of pool blocks.", color = Mute, style = small, modifier = Modifier.padding(vertical = 8.dp))
         ui.events.take(10).forEach { e ->
@@ -163,6 +179,44 @@ private fun MainScreen(prefs: Prefs, openSettings: () -> Unit) {
         }
         Spacer(Modifier.height(16.dp))
     }
+}
+
+private fun hashes(h: Long) = if (h >= 1_000_000) "%,.1f MH/s".format(h / 1e6) else if (h >= 10_000) "%.1f kH/s".format(h / 1e3) else "%,d H/s".format(h)
+
+/** The pools of validators that are open now, as on the page Mine pool of Bitgem Miner on the PC. */
+@Composable
+private fun PoolList(joined: Pool?, ask: List<String>, join: (Pool) -> Unit) {
+    val open by Pools.open.collectAsStateWithLifecycle()
+    val silent by Pools.silent.collectAsStateWithLifecycle()
+    val owner = LocalLifecycleOwner.current
+    LaunchedEffect(owner) {
+        owner.repeatOnLifecycle(Lifecycle.State.STARTED) { while (true) { withContext(Dispatchers.IO) { Pools.refresh(ask) }; delay(if (Pools.silent.value) 5_000 else 20_000) } }
+    }
+    Text("Pools of validators", fontWeight = FontWeight.Medium, fontSize = 16.sp, modifier = Modifier.padding(top = 18.dp, bottom = 4.dp))
+    Text(if (joined == null) "Join the pool of a validator. Rewards go straight from each block to every member." else "Pool of ${joined.title}, fee ${joined.fee}%. Rewards go straight from each block to every member.", color = Mute, style = small, modifier = Modifier.padding(bottom = 4.dp))
+    val list = open ?: emptyList()
+    // The pool that this phone is in stays in the list, also when nothing is heard of it.
+    if (joined != null && open != null && list.none { it.tag == joined.tag })
+        PoolLine(joined.title, if (list.any { it.validator == joined.validator }) "Fee ${joined.fee}%. This validator has a new fee: join again below" else "Fee ${joined.fee}%. Not open now, choose another pool", true) { }
+    list.forEach { p -> PoolLine(p.title, "Fee ${p.fee}%, ${p.members} member${if (p.members == 1) "" else "s"}, ${hashes(p.speed)}", p.tag == joined?.tag) { join(p) } }
+    val note = when {
+        silent -> "No member answers. Check the internet connection of this phone."
+        open == null -> "Looking for pools"
+        list.isEmpty() -> "No validator has a public pool now. The list renews by itself."
+        else -> null
+    }
+    if (note != null) Text(note, color = Mute, style = small, modifier = Modifier.padding(vertical = 8.dp))
+}
+
+@Composable
+private fun PoolLine(title: String, detail: String, on: Boolean, join: () -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f).padding(end = 10.dp)) { Text(title, fontWeight = FontWeight.Medium, style = small); Text(detail, color = Mute, style = small) }
+        Box(Modifier.width(84.dp).clip(RoundedCornerShape(8.dp)).background(if (on) Line else Brand).clickable(enabled = !on, onClick = join).padding(vertical = 9.dp), contentAlignment = Alignment.Center) {
+            Text(if (on) "Joined" else "Join", color = if (on) Mute else Color.White, fontWeight = FontWeight.Medium, style = small)
+        }
+    }
+    HorizontalDivider(color = Line)
 }
 
 @Composable
@@ -231,7 +285,7 @@ private fun SettingsScreen(prefs: Prefs, back: () -> Unit) {
         Column(Modifier.padding(vertical = 10.dp)) {
             Text("Pool member to try first", fontWeight = FontWeight.Medium, style = small, modifier = Modifier.padding(bottom = 8.dp))
             Field(helper, { helper = it.trim(); if (helper.isEmpty() || Members.valid(helper)) prefs.helper = helper })
-            Text("Optional, as host:port. Any member of Mine together with a Bitgem node can make the work for this phone; the phone finds them by itself and moves on when one stops.", color = Mute, style = small, modifier = Modifier.padding(top = 6.dp))
+            Text("Optional, as host:port. Only for Mine together. Any member with a Bitgem node can make the work for this phone; the phone finds them by itself and moves on when one stops.", color = Mute, style = small, modifier = Modifier.padding(top = 6.dp))
         }
         Spacer(Modifier.height(16.dp))
     }

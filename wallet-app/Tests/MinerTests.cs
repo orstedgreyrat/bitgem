@@ -16,6 +16,43 @@ static class MinerTests
 
     public static int Run(string bin, string root) { try { RunAsync(bin, root).GetAwaiter().GetResult(); } catch (Exception e) { Check(e.ToString(), false); } Console.WriteLine($"FAILED IN TOTAL (Miner): {_failed} ({Clock.Elapsed.TotalSeconds:0} s)"); return _failed; }
 
+    /// <summary>The limit of the CPU, the random one and the rests, on three threads. About 50 seconds.</summary>
+    public static int RunCpu(string bin, string root) { try { CpuAsync(bin, root).GetAwaiter().GetResult(); } catch (Exception e) { Check(e.ToString(), false); } Console.WriteLine($"FAILED IN TOTAL (CPU): {_failed} ({Clock.Elapsed.TotalSeconds:0} s)"); return _failed; }
+
+    private static async Task CpuAsync(string bin, string root)
+    {
+        if (Directory.Exists(root)) throw new Exception($"The test folder still exists: {root}");
+        var net = Network.Local;
+        var node = new Node(Path.Combine(bin, "bitgemd" + Exe), Path.Combine(root, "node"), net);
+        var m = new MiningService(node, net, Path.Combine(bin, "bitgem-miner" + Exe), Path.Combine(root, "miner.json"), () => false, () => false, 100_000_000) { RestMinute = 1 };
+        try
+        {
+            m.SetAddress(Bech32m.Encode(net.Hrp, RandomNumberGenerator.GetBytes(32)));
+            m.SetThreads(MineMode.Alone, 3);
+            m.Begin();
+            m.Start();
+            if (!await Until(() => m.State == MiningState.Mining, 30)) throw new Exception($"no mining after 30 s: {m.State}, {m.Problem}");
+            await Until(() => false, 9); // the average looks back 8 seconds
+            var full = m.Speed;
+            m.SetCpu(30);
+            await Until(() => false, 10);
+            Check($"30% of the CPU is about 30% of the speed: {m.Speed:N0} of {full:N0}", m.LimitNow == 30 && m.Speed > full * 0.2 && m.Speed < full * 0.45);
+            m.SetCpuRandom(80, 60);
+            List<int> seen = [];
+            await Until(() => { seen.Add(m.LimitNow); return m.LimitNow is >= 60 and <= 80 && seen.Count > 40; }, 24);
+            Check($"random stays between the two and moves slowly: {string.Join(' ', seen.Distinct())}", m.LimitNow is >= 60 and <= 80 && seen.Zip(seen.Skip(1)).All(p => Math.Abs(p.First - p.Second) <= 4));
+            m.SetCpu(100);
+            m.SetRests(true, 2, 3);
+            Check("it rests", await Until(() => m.State == MiningState.Resting && m.Speed == 0 && m.RestLeft is > 0 and <= 3, 5));
+            Check("and goes on after the rest", await Until(() => m.State == MiningState.Mining, 5));
+            m.SetRests(false, 50, 10);
+            m.Stop();
+            await m.CloseAsync();
+        }
+        finally { m.Dispose(); try { if (node.Own) await node.StopAsync(); } catch (Exception) { } }
+        Directory.Delete(root, true);
+    }
+
     private static async Task RunAsync(string bin, string root)
     {
         if (Directory.Exists(root)) throw new Exception($"The test folder still exists: {root}");

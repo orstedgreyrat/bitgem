@@ -12,11 +12,11 @@
 
 namespace gemevm {
 
-void AddPayouts(std::vector<Withdrawal>& withdrawals, const std::vector<std::pair<uint256, CAmount>>& payouts)
+void AddPayouts(std::vector<Withdrawal>& withdrawals, const std::vector<std::pair<gemfinal::Owner, CAmount>>& payouts)
 {
     for (const auto& [owner, value] : payouts) {
-        Withdrawal w{2, {}, value};
-        std::memcpy(w.program.bytes, owner.begin(), sizeof(w.program.bytes));
+        Withdrawal w{static_cast<uint8_t>(owner.WitnessVersion()), {}, value};
+        std::memcpy(w.program.bytes, owner.key.begin(), sizeof(w.program.bytes));
         withdrawals.push_back(w);
     }
 }

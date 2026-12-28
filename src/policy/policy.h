@@ -110,7 +110,8 @@ inline constexpr script_verify_flags MANDATORY_SCRIPT_VERIFY_FLAGS{SCRIPT_VERIFY
                                                              SCRIPT_VERIFY_CHECKSEQUENCEVERIFY |
                                                              SCRIPT_VERIFY_WITNESS |
                                                              SCRIPT_VERIFY_TAPROOT |
-                                                             SCRIPT_VERIFY_MLDSA};
+                                                             SCRIPT_VERIFY_MLDSA |
+                                                             SCRIPT_VERIFY_VAULT};
 
 /**
  * Standard script verification flags that standard transactions will comply

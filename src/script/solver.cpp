@@ -30,6 +30,8 @@ std::string GetTxnOutputType(TxoutType t)
     case TxoutType::WITNESS_V1_TAPROOT: return "witness_v1_taproot";
     case TxoutType::WITNESS_V2_MLDSA: return "witness_v2_mldsa";
     case TxoutType::WITNESS_V3_MLDSA_SCRIPT: return "witness_v3_mldsa_script";
+    case TxoutType::WITNESS_V5_VAULT: return "witness_v5_vault";
+    case TxoutType::WITNESS_V6_VAULT_LOCK: return "witness_v6_vault_lock";
     case TxoutType::WITNESS_UNKNOWN: return "witness_unknown";
     } // no default case, so the compiler can warn about missing cases
     assert(false);
@@ -175,6 +177,14 @@ TxoutType Solver(const CScript& scriptPubKey, std::vector<std::vector<unsigned c
         if (witnessversion == 3 && witnessprogram.size() == WITNESS_V3_MLDSA_SCRIPT_SIZE) {
             vSolutionsRet.push_back(std::move(witnessprogram));
             return TxoutType::WITNESS_V3_MLDSA_SCRIPT;
+        }
+        if (witnessversion == 5 && witnessprogram.size() == WITNESS_V5_VAULT_SIZE) {
+            vSolutionsRet.push_back(std::move(witnessprogram));
+            return TxoutType::WITNESS_V5_VAULT;
+        }
+        if (witnessversion == 6 && witnessprogram.size() == WITNESS_V5_VAULT_SIZE) {
+            vSolutionsRet.push_back(std::move(witnessprogram));
+            return TxoutType::WITNESS_V6_VAULT_LOCK;
         }
         if (scriptPubKey.IsPayToAnchor()) {
             return TxoutType::ANCHOR;

@@ -28,6 +28,7 @@ if (ENABLE_IPC AND NOT WITH_EXTERNAL_LIBMULTIPROCESS)
 endif()
 include(../cmake/randomx.cmake)
 include(../cmake/mldsa.cmake)
+include(../cmake/slhdsa.cmake)
 include(../cmake/evmone.cmake)
 include(../cmake/secp256k1.cmake)
 add_secp256k1(secp256k1)
@@ -86,6 +87,7 @@ add_library(bitcoin_consensus STATIC EXCLUDE_FROM_ALL
   script/script_error.cpp
   uint256.cpp
   bitgem/crypto/mldsa.cpp
+  bitgem/crypto/slhdsa.cpp
 )
 target_link_libraries(bitcoin_consensus
   PRIVATE
@@ -93,6 +95,7 @@ target_link_libraries(bitcoin_consensus
     bitcoin_crypto
     secp256k1
     mldsa_native
+    openssl_slhdsa
 )
 
 # Final blocks sealed by validators (docs/FINALITY.md).
@@ -497,8 +500,8 @@ if(BUILD_FUZZ_BINARY)
 endif()
 
 # Bitgem: keys and signatures for the wallet app (wallet-app/).
-add_library(bitgem_keys SHARED bitgem/crypto/keys_dll.cpp bitgem/crypto/ed25519.cpp bitgem/crypto/mldsa.cpp)
-target_link_libraries(bitgem_keys PRIVATE core_interface mldsa_native bitcoin_crypto secp256k1 $<$<PLATFORM_ID:Windows>:bcrypt>)
+add_library(bitgem_keys SHARED bitgem/crypto/keys_dll.cpp bitgem/crypto/ed25519.cpp bitgem/crypto/mldsa.cpp bitgem/crypto/slhdsa.cpp)
+target_link_libraries(bitgem_keys PRIVATE core_interface mldsa_native openssl_slhdsa bitcoin_crypto secp256k1 $<$<PLATFORM_ID:Windows>:bcrypt>)
 set_target_properties(bitgem_keys PROPERTIES OUTPUT_NAME bitgem-keys PREFIX "")
 
 # Bitgem: the engine of the mining app (wallet-app/Miner).

@@ -161,7 +161,7 @@ public sealed class ChainIndex
             var hex = s.GetProperty("hex").GetString() ?? "";
             // A contract call (OP_4 and 20 bytes): booked under the account it names, as 0x...
             if (hex.Length == 44 && hex.StartsWith("5414")) return new TxOut("0x" + hex[4..], Ors(o.GetProperty("value")), "call");
-            var kind = type == "nulldata" ? "data" : hex.StartsWith("5320") ? "stake" : address is not null && hex.StartsWith("5220") ? "gem" : type;
+            var kind = type == "nulldata" ? "data" : hex.StartsWith("5320") || hex.StartsWith("5620") ? "stake" : address is not null && hex.StartsWith("5220") ? "gem" : address is not null && hex.StartsWith("5520") ? "vault" : type;
             return new TxOut(address, Ors(o.GetProperty("value")), kind);
         }).ToList();
         var stake = ins.Any(i => i.PrevTx is not null && _txs.TryGetValue(i.PrevTx, out var p) && i.PrevN < p.Outs.Count && p.Outs[i.PrevN].Kind == "stake");
@@ -182,6 +182,8 @@ public sealed class ChainIndex
 
     /// <summary>GEM coins are spent with an ML-DSA-44 signature and its public key: quantum-resistant. A third item is the call of a contract call, signed with the same key.</summary>
     public static string SignatureOf(List<int> witness) =>
+        // A vault: both signatures with their public keys, and for its ticket or bond the height.
+        witness.Count is 4 or 5 && witness[0] == Mldsa.SignatureSize && witness[1] == Mldsa.PublicKeySize && witness[2] == Slhdsa.SignatureSize && witness[3] == Slhdsa.PublicKeySize ? "ML-DSA-44 + SLH-DSA" :
         witness.Count is 2 or 3 && witness[0] == Mldsa.SignatureSize && witness[1] == Mldsa.PublicKeySize ? "ML-DSA-44" : witness.Count == 0 ? "None" : "Other";
 
     /// <summary>Amounts come as decimal GEM; the explorer counts in ors.</summary>

@@ -6,6 +6,7 @@
             <StackPanel Grid.Column="2">
                 <TextBlock Text="Coin and network" Style="{StaticResource Label}" />
                 <Button x:Name="Pick" Style="{StaticResource CoinField}" Margin="0,0,0,18" />
+                <StackPanel x:Name="OnArea" Visibility="Collapsed"><TextBlock Text="Account" Style="{StaticResource Label}" /><Button x:Name="OnPick" Style="{StaticResource CoinField}" Margin="0,0,0,18" Click="ChooseOn" /></StackPanel>
                 <TextBlock x:Name="Title" Text="Your new Bitgem address" Style="{StaticResource Label}" />
                 <Border Style="{StaticResource Box}" Padding="16,14"><TextBox x:Name="Address" AutomationProperties.Name="Address" Style="{StaticResource Copyable}" FontSize="15" /></Border>
                 <StackPanel Orientation="Horizontal" Margin="0,16,0,0"><Button x:Name="CopyButton" Style="{StaticResource Primary}" Margin="0,0,10,0" Click="Copy" /><Button x:Name="NewAddress" Content="New address" Click="Next" /></StackPanel>

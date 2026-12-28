@@ -48,7 +48,7 @@ public sealed record PoolOffer(string Validator, int Fee, string PayTo, long Tim
         try
         {
             var pub = Convert.FromHexString(Key);
-            Bech32m.Decode(PayTo, net);
+            Bech32m.Read(PayTo, net);
             return PayTo == PayTo.ToLowerInvariant() && Convert.ToHexStringLower([.. SHA256.HashData(pub).Reverse()]) == Validator && Mldsa.Verify(Convert.FromHexString(Signature), Digest(net), pub);
         }
         catch (Exception e) when (e is FormatException or WalletException or DllNotFoundException) { return false; }

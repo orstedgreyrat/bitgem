@@ -1,0 +1,22 @@
+<UserControl x:Class="Bitgem.Miner.CpuPart" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:l="clr-namespace:Bitgem.Wallet.App">
+    <!-- Under the threads: how much of its time each thread works, and rests in between. -->
+    <StackPanel>
+        <Border BorderBrush="{DynamicResource Line}" BorderThickness="0,1,0,0" Margin="0,14,0,0" Padding="0,14,0,0">
+            <StackPanel>
+                <DockPanel><ComboBox x:Name="Kind" DockPanel.Dock="Right" Width="112" Height="34" SelectionChanged="KindChosen" AutomationProperties.Name="CPU use"><ComboBoxItem Content="Steady" /><ComboBoxItem Content="Random" /></ComboBox><TextBlock x:Name="SteadyCount" DockPanel.Dock="Right" FontWeight="SemiBold" Typography.NumeralAlignment="Tabular" VerticalAlignment="Center" Margin="0,0,12,0" /><TextBlock Text="CPU use" Style="{StaticResource H2}" VerticalAlignment="Center" /></DockPanel>
+                <Slider x:Name="Steady" Minimum="1" Maximum="100" SmallChange="1" LargeChange="10" IsSnapToTickEnabled="True" TickFrequency="1" IsMoveToPointEnabled="True" Margin="0,8,0,0" ValueChanged="SteadyMoved" AutomationProperties.Name="CPU limit" />
+                <StackPanel x:Name="RandomPart">
+                    <DockPanel Margin="0,8,0,0"><TextBlock Text="At least" Style="{StaticResource Small}" Width="56" VerticalAlignment="Center" /><TextBlock x:Name="FromCount" DockPanel.Dock="Right" Width="44" TextAlignment="Right" FontWeight="SemiBold" Typography.NumeralAlignment="Tabular" VerticalAlignment="Center" /><Slider x:Name="From" Minimum="1" Maximum="100" SmallChange="1" LargeChange="10" IsSnapToTickEnabled="True" TickFrequency="1" IsMoveToPointEnabled="True" VerticalAlignment="Center" ValueChanged="RandomMoved" AutomationProperties.Name="CPU at least" /></DockPanel>
+                    <DockPanel Margin="0,6,0,0"><TextBlock Text="At most" Style="{StaticResource Small}" Width="56" VerticalAlignment="Center" /><TextBlock x:Name="ToCount" DockPanel.Dock="Right" Width="44" TextAlignment="Right" FontWeight="SemiBold" Typography.NumeralAlignment="Tabular" VerticalAlignment="Center" /><Slider x:Name="To" Minimum="1" Maximum="100" SmallChange="1" LargeChange="10" IsSnapToTickEnabled="True" TickFrequency="1" IsMoveToPointEnabled="True" VerticalAlignment="Center" ValueChanged="RandomMoved" AutomationProperties.Name="CPU at most" /></DockPanel>
+                </StackPanel>
+                <TextBlock x:Name="Hint" Style="{StaticResource Small}" TextWrapping="Wrap" Margin="0,4,0,0" />
+            </StackPanel>
+        </Border>
+        <Border BorderBrush="{DynamicResource Line}" BorderThickness="0,1,0,0" Margin="0,14,0,0" Padding="0,14,0,0">
+            <StackPanel>
+                <DockPanel><l:Switch x:Name="Rests" DockPanel.Dock="Right" AutomationProperties.Name="Rest breaks" /><StackPanel><TextBlock Text="Rest breaks" Style="{StaticResource H2}" /><TextBlock Text="Stops now and then, and goes on by itself." Style="{StaticResource Small}" TextWrapping="Wrap" /></StackPanel></DockPanel>
+                <WrapPanel x:Name="RestTimes" Margin="0,10,0,0"><TextBlock Text="Mine" VerticalAlignment="Center" Margin="0,0,8,0" /><ComboBox x:Name="After" Width="92" Height="34" SelectionChanged="RestChosen" AutomationProperties.Name="Mine for" /><TextBlock Text="then rest" VerticalAlignment="Center" Margin="10,0,8,0" /><ComboBox x:Name="For" Width="92" Height="34" SelectionChanged="RestChosen" AutomationProperties.Name="Rest for" /></WrapPanel>
+            </StackPanel>
+        </Border>
+    </StackPanel>
+</UserControl>

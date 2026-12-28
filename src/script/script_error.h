@@ -86,6 +86,10 @@ typedef enum ScriptError_t
     SCRIPT_ERR_MLDSA_SIG,
     SCRIPT_ERR_MLDSA_PUBKEY_SIZE,
 
+    /* Bitgem: SLH-DSA-SHA2-128s, in a vault */
+    SCRIPT_ERR_SLHDSA_SIG_SIZE,
+    SCRIPT_ERR_SLHDSA_SIG,
+
     /* Constant scriptCode */
     SCRIPT_ERR_OP_CODESEPARATOR,
     SCRIPT_ERR_SIG_FINDANDDELETE,

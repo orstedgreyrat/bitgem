@@ -23,14 +23,14 @@ public static class ExplorerTests
     }
 
     /// <summary>A node that somebody else has taken over (on a VPS) must not turn a bond into a payment to itself.</summary>
-    public static int Bond(string bin, string root)
+    public static int Bond(string bin, string root, bool closed = false)
     {
-        try { BondAsync(bin, root).GetAwaiter().GetResult(); } catch (Exception e) { Check(e.ToString(), false); }
+        try { BondAsync(bin, root, closed).GetAwaiter().GetResult(); } catch (Exception e) { Check(e.ToString(), false); }
         Console.WriteLine($"FAILED IN TOTAL (Bond): {_failed} ({Clock.Elapsed.TotalSeconds:0} s)");
         return _failed;
     }
 
-    private static async Task BondAsync(string bin, string root)
+    private static async Task BondAsync(string bin, string root, bool closed)
     {
         var net = Network.Local;
         var (node, vault, s, w) = await StartAsync(bin, root, 0, "[regtest]\nfinalityheight=1\nfinalitystarttickets=1\n");
@@ -39,8 +39,16 @@ public static class ExplorerTests
             var owner = WalletService.StakeOwner(w);
             await s.MineAsync(160 + net.Maturity, owner);
             await JoinCoinsAsync(s, w, owner);
-            string Hex(string address) => Convert.ToHexStringLower(Bech32m.Decode(address, net));
+            string Hex(string address) => Convert.ToHexStringLower(Bech32m.Read(address, net).Hash);
             string thief = Anybody(), reward = Anybody();
+            if (closed)
+            {
+                // The same with a bond of the wallet's vault.
+                owner = reward = s.AddVault(w, "").Address;
+                await s.SendAsync(w, await s.PlanAsync(w, owner, 10_200 * Amount.Coin), "test");
+                await s.MineAsync(1, thief);
+                await s.RefreshAsync();
+            }
             var r = new ValidatorRequest(owner, 180, 5, true, "Emerald Node", DateTime.UtcNow, reward, 10_000);
 
             // Changes one field of one answer; everything else is the real node's.
@@ -77,11 +85,20 @@ public static class ExplorerTests
             await Refused("a payment in place of the bond is refused", () => s.PlanBondAsync(w, r));
             Swap("makebond", x => x.Replace(Hex(reward), Hex(thief)), "record");
             await Refused("another reward address is refused", () => s.PlanBondAsync(w, r));
+            if (closed)
+            {
+                Swap("makebond", _ => "5320" + Hex(owner), "lock");
+                await Refused("a bond with a weaker lock is refused", () => s.PlanBondAsync(w, r));
+                Swap("makebond", x => x.Replace("f401c101", "f4014101"), "record");
+                await Refused("a record that says gem1z for a vault is refused", () => s.PlanBondAsync(w, r));
+            }
             Swap("makebond", x => x.Replace(Hex(owner), Hex(thief)), "record");
             await Refused("another owner is refused", () => s.PlanBondAsync(w, r));
             Swap("makename", x => x.Replace(Convert.ToHexStringLower("Emerald"u8), Convert.ToHexStringLower("Someone"u8)), "record");
             await Refused("another name is refused", () => s.PlanBondAsync(w, r));
 
+            var plan = (await s.PlanBondAsync(w, r)).Plan;
+            Check("only the owner's kind of coins pays", plan.Inputs.All(i => i.Vault == closed) && plan.Outputs.Count(o => o.Vault) == (closed ? 1 : 0));
             await s.BondAsync(w, r, "test");
             await s.MineAsync(1, owner);
             await s.RefreshAsync();
@@ -109,9 +126,256 @@ public static class ExplorerTests
                 Check($"an honest node's order works: {order}", true);
             }
             own = (await s.ValidatorAsync(w))!;
-            Check("the bond is being redeemed", own.Info.TryGetProperty("spendfrom", out _));
+            Check("the bond is being redeemed", own.Info.TryGetProperty("spendfrom", out var free));
+            if (!closed) return;
+            Check("before its time it cannot come back", await Told(() => s.PlanBondBackAsync(w, own)) != "");
+            for (int left = free.GetInt32() - (await node.CallAsync("getblockcount")).GetInt32(); left > 0; left -= 200) await s.MineAsync(Math.Min(200, left), thief);
+            await s.RefreshAsync();
+            var had = w.Accounts.First(a => a.Vault).Total;
+            var back = await s.PlanBondBackAsync(w, (await s.ValidatorAsync(w))!);
+            await s.SendAsync(w, back, "test");
+            await s.MineAsync(1, thief);
+            await s.RefreshAsync();
+            Check($"the bond comes back to the vault: {Amount.Format(back.Value)}", back.Address == owner && w.Accounts.First(a => a.Vault).Total == had + back.Value && back.Value > 9_500 * Amount.Coin);
         }
         finally { node.Far = null; await node.StopAsync(); node.Dispose(); vault.Dispose(); }
+    }
+
+    /// <summary>Tickets belong to the account that was chosen for them, and come back to it.</summary>
+    /// <param name="keep">Leave the folder with a validator and two accounts, for the test of the window.</param>
+    public static int Tickets(string bin, string root, bool keep)
+    {
+        try { TicketsAsync(bin, root, keep).GetAwaiter().GetResult(); } catch (Exception e) { Check(e.ToString(), false); }
+        Console.WriteLine($"FAILED IN TOTAL (Tickets): {_failed} ({Clock.Elapsed.TotalSeconds:0} s)");
+        return _failed;
+    }
+
+    private static async Task TicketsAsync(string bin, string root, bool keep)
+    {
+        var net = Network.Local;
+        var (node, vault, s, w) = await StartAsync(bin, root, 0, "[regtest]\nfinalityheight=1\nfinalitystarttickets=1\n");
+        try
+        {
+            var first = WalletService.StakeOwner(w);
+            await s.MineAsync(170 + net.Maturity, first);
+            await JoinCoinsAsync(s, w, first);
+            await s.BondAsync(w, new ValidatorRequest(first, 180, 5, true, "Emerald Node", DateTime.UtcNow, first, 10_000), "test");
+            await s.MineAsync(1, Anybody());
+            await s.RefreshAsync();
+            var savings = s.NewAccount(w, "Savings").Address;
+            async Task Block(int n = 1) { await s.MineAsync(n, Anybody()); await s.RefreshAsync(); }
+            await s.SendAsync(w, await s.PlanAsync(w, savings, 450 * Amount.Coin), "");
+            await Block();
+            if (keep) return;
+            var validator = (await s.ValidatorAsync(w))!.Id;
+            long On(string a) => w.Accounts.FirstOrDefault(x => x.Address == a)?.Available ?? 0;
+            // Mined coins that become ready meanwhile do not change the total.
+            long All(string a) => w.Accounts.First(x => x.Address == a).Total;
+            var firstHad = All(first);
+
+            var plan = await s.PlanTicketAsync(w, 300 * Amount.Coin, "7d", validator, savings);
+            Check("only the chosen account pays for its tickets", plan.Address == savings && plan.Inputs.All(i => i.KeyHash.AsSpan().SequenceEqual(Bech32m.Decode(savings, net))));
+            await s.SendAsync(w, plan, "");
+            await Block();
+            Check("the rest stays on it, and the other account does not change", On(savings) == 150 * Amount.Coin - plan.Fee && All(first) == firstHad);
+            string told = "";
+            try { await s.PlanTicketAsync(w, 200 * Amount.Coin, "7d", validator, savings); } catch (WalletException e) { told = e.Message; }
+            Check("an account locks only what it has", told.Contains("Not enough GEM in Savings"));
+            told = "";
+            try { await s.PlanTicketAsync(w, 100 * Amount.Coin, "7d", validator, Anybody()); } catch (WalletException e) { told = e.Message; }
+            Check("a foreign address cannot own the tickets", told.Contains("does not belong"));
+            await s.SendAsync(w, await s.PlanTicketAsync(w, 100 * Amount.Coin, "7d", validator), "");
+            await Block();
+            var all = await s.TicketsAsync(w);
+            Check("tickets of every account are listed, with their owner", all.Count == 2 && all.Single(t => t.Owner == savings).Tickets == 3 && all.Single(t => t.Owner == first).Tickets == 1);
+
+            // Everything of the account locked or sent away, and the wallet restored from its words.
+            await s.SendAsync(w, await s.PlanAsync(w, first, null, from: savings), "");
+            await Block();
+            using (var second = Vault.Create(Path.Combine(root, "second.dat"), "explorer test"))
+            {
+                var back = new WalletService(second, node, net);
+                var again = back.Open(second.Add("Back", "ruby", vault.Entropy(w.Info), true));
+                for (int i = 0; i < 50 && again.Searching; i++) await back.RefreshAsync();
+                await back.RefreshAsync();
+                Check("the words bring the tickets of every account back", (await back.TicketsAsync(again)).Select(t => t.Id).Order().SequenceEqual(all.Select(t => t.Id).Order()));
+            }
+
+            var mine = all.Single(t => t.Owner == savings);
+            int height = (await node.CallAsync("getblockcount")).GetInt32();
+            while (height < mine.End) { int n = Math.Min(200, mine.End - height); await s.MineAsync(n, Anybody()); height += n; }
+            await s.RefreshAsync();
+            mine = (await s.TicketsAsync(w)).Single(t => t.Owner == savings);
+            var take = await s.PlanUnlockAsync(w, mine, height);
+            await s.SendAsync(w, take, "");
+            await Block();
+            // No reward here: nobody signs for this validator, and then the network makes none.
+            Check($"the GEM come back to the same account: {Amount.Format(take.Value)}", On(savings) == take.Value && take.Address == savings && take.Value == 300 * Amount.Coin + mine.Reward - take.Fee);
+            Check("the ticket is gone from the list", (await s.TicketsAsync(w)).All(t => t.Owner == first));
+        }
+        finally { await node.StopAsync(); node.Dispose(); vault.Dispose(); }
+    }
+
+    private static async Task<string> Told(Func<Task> act) { try { await act(); return ""; } catch (WalletException e) { return e.Message; } }
+
+    public static int VaultStake(string bin, string root, bool keep)
+    {
+        try { VaultStakeAsync(bin, root, keep).GetAwaiter().GetResult(); } catch (Exception e) { Check(e.ToString(), false); }
+        Console.WriteLine($"FAILED IN TOTAL (Vault stake): {_failed} ({Clock.Elapsed.TotalSeconds:0} s)");
+        return _failed;
+    }
+
+    /// <summary>Tickets of a vault: locked by both keys, found again from the words, and paid back to the vault.</summary>
+    /// <summary>Vaults begin at a height: the open apps must not use them before it, and must find them by themselves after it.</summary>
+    public static int VaultStart(string bin, string root)
+    {
+        try { VaultStartAsync(bin, root).GetAwaiter().GetResult(); } catch (Exception e) { Check(e.ToString(), false); }
+        Console.WriteLine($"FAILED IN TOTAL (Vault start): {_failed} ({Clock.Elapsed.TotalSeconds:0} s)");
+        return _failed;
+    }
+
+    private static async Task VaultStartAsync(string bin, string root)
+    {
+        const int Start = 130;
+        var net = Network.Local;
+        Network.PracticeVaultHeight = Start;
+        var (node, vault, s, w) = await StartAsync(bin, root, 0, $"[regtest]\nvaultheight={Start}\n");
+        try
+        {
+            using var explorer = new Explorer(node, net);
+            using var miner = new MiningService(node, net, "none", Path.Combine(root, "miner.json"), () => false, () => false);
+            using var keys = vault.Keys(w.Info);
+            string box = keys.VaultAddress(0, net), first = WalletService.StakeOwner(w), told = "";
+            await s.MineAsync(Start - 2, first);
+            await s.RefreshAsync();
+            await explorer.RefreshAsync();
+            Check("before the block there is no vault in the wallet", w.VaultAddress == "" && !s.CanAddVault(w) && w.Available > 0);
+            try { await s.PlanAsync(w, box, Amount.Coin); } catch (WalletException e) { told = e.Message; }
+            Check("a payment to one is refused, with the block: " + told, told.Contains("130"));
+            told = "";
+            try { miner.SetRedeem(box); } catch (WalletException e) { told = e.Message; }
+            Check("the miner refuses one too", told.Contains("130"));
+            // The node itself refuses it, whatever an app does.
+            try { await node.CallAsync("sendrawtransaction", await RawToAsync()); told = ""; } catch (RpcException e) { told = e.Message; }
+            Check("and so does the node: " + told, told.Length > 0);
+
+            await s.MineAsync(1, first);
+            await s.RefreshAsync();
+            Check("one block before it there is still none", w.VaultAddress == "");
+            await s.MineAsync(1, first);
+            await s.RefreshAsync();
+            Check("from the block on the open wallet has its vault", w.VaultAddress == box && s.CanAddVault(w));
+            s.AddVault(w, "");
+            await s.SendAsync(w, await s.PlanAsync(w, box, 5 * Amount.Coin), "test");
+            await s.MineAsync(1, first);
+            await s.RefreshAsync();
+            Check("a payment arrives in it", w.Accounts.Single(a => a.Vault).Available == 5 * Amount.Coin);
+            var id = await s.SendAsync(w, await s.PlanAsync(w, first, 2 * Amount.Coin, from: box), "test");
+            await explorer.RefreshAsync();
+            await s.MineAsync(1, first);
+            await s.RefreshAsync();
+            await explorer.RefreshAsync();
+            var t = explorer.Index.Tx(id)!;
+            Check($"the explorer shows both signatures: {t.Ins[0].Signature}", t.Ins.Count == 1 && t.Ins[0].Signature == "ML-DSA-44 + SLH-DSA" && t.Ins[0].Address == box && t.Outs.Any(o => o.Kind == "vault" && o.Address == box));
+            var at = explorer.Index.Address(box)!.Value;
+            Check("and the balance of the vault", at.Received - at.Sent == w.Accounts.Single(a => a.Vault).Available && at.Txs.Count == 2);
+            miner.SetRedeem(box);
+            miner.SetReward(box);
+            Check("the miner takes the vault for a validator and its reward", miner.Data.Redeem == box && miner.Data.Reward == box);
+            told = "";
+            try { miner.SetAddress(box); } catch (WalletException e) { told = e.Message; }
+            Check("mining itself pays an everyday address: " + told, told.Contains("1z"));
+            var seed = System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
+            var pool = PoolOffer.Make(net, new PoolKey(Convert.ToHexStringLower(seed), Convert.ToHexStringLower([.. System.Security.Cryptography.SHA256.HashData(Mldsa.PublicKey(seed)).Reverse()]), box), 2, true, 1, 5);
+            Check("the pool of a validator with a vault is taken, and one with a changed address is not", pool.Right(net) && !(pool with { PayTo = first }).Right(net));
+        }
+        finally { Network.PracticeVaultHeight = 0; vault.Dispose(); await node.StopAsync(); }
+
+        // A payment to the vault that is made past the check of the app.
+        async Task<string> RawToAsync()
+        {
+            var plan = await s.PlanAsync(w, Anybody(), Amount.Coin);
+            var outs = plan.Outputs.Select(o => o.Value == Amount.Coin ? o with { Vault = true } : o).ToList();
+            using var k = vault.Keys(w.Info);
+            return Convert.ToHexStringLower(new Transaction(plan.Inputs, outs).Sign(_ => k.Seed(0, 0)));
+        }
+    }
+
+    private static async Task VaultStakeAsync(string bin, string root, bool keep)
+    {
+        var net = Network.Local;
+        var (node, vault, s, w) = await StartAsync(bin, root, 0, "[regtest]\nfinalityheight=1\nfinalitystarttickets=1\n");
+        try
+        {
+            var first = WalletService.StakeOwner(w);
+            await s.MineAsync(170 + net.Maturity, first);
+            await JoinCoinsAsync(s, w, first);
+            await s.BondAsync(w, new ValidatorRequest(first, 180, 5, true, "Emerald Node", DateTime.UtcNow, first, 10_000), "test");
+            var box = s.AddVault(w, "").Address;
+            async Task Block(int n = 1) { await s.MineAsync(n, Anybody()); await s.RefreshAsync(); }
+            await Block();
+            await s.SendAsync(w, await s.PlanAsync(w, box, 450 * Amount.Coin), "");
+            await Block();
+            if (keep) return;
+            var validator = (await s.ValidatorAsync(w))!.Id;
+            long On(string a) => w.Accounts.FirstOrDefault(x => x.Address == a)?.Available ?? 0;
+            var plan = await s.PlanTicketAsync(w, 300 * Amount.Coin, "7d", validator, box);
+            var raw = Convert.ToHexStringLower(plan.Outputs[0].Raw!);
+            Check("the vault alone pays, and the lock is of the kind for vaults", plan.Address == box && plan.Inputs.All(i => i.Vault) && raw.StartsWith("5620"));
+            await s.SendAsync(w, plan, "");
+            await Block();
+            Check("the rest stays in the vault", On(box) == 150 * Amount.Coin - plan.Fee);
+            await s.SendAsync(w, await s.PlanTicketAsync(w, 100 * Amount.Coin, "7d", validator), "");
+            await Block();
+            var all = await s.TicketsAsync(w);
+            Check("tickets of the vault and of others are listed", all.Count == 2 && all.Single(t => t.Owner == box).Tickets == 3 && all.Single(t => t.Owner == first).Tickets == 1);
+            await s.SendAsync(w, await s.PlanAsync(w, first, null, from: box), "");
+            await Block();
+            using (var second = Vault.Create(Path.Combine(root, "second.dat"), "explorer test"))
+            {
+                var back = new WalletService(second, node, net);
+                var again = back.Open(second.Add("Back", "ruby", vault.Entropy(w.Info), true));
+                for (int i = 0; i < 50 && again.Searching; i++) await back.RefreshAsync();
+                await back.RefreshAsync();
+                Check("the words bring the vault's ticket back", (await back.TicketsAsync(again)).Select(t => t.Id).Order().SequenceEqual(all.Select(t => t.Id).Order()));
+            }
+            var mine = all.Single(t => t.Owner == box);
+            int height = (await node.CallAsync("getblockcount")).GetInt32();
+            while (height < mine.End - 2) { int n = Math.Min(200, mine.End - 2 - height); await s.MineAsync(n, Anybody()); height += n; }
+            await s.RefreshAsync();
+            mine = (await s.TicketsAsync(w)).Single(t => t.Owner == box);
+            Check("the ticket counts for its validator", mine.Script.Length == 4 && mine.TxId is not null);
+            // A payment that says the end has come does not help before it: the network looks at the height itself.
+            var soon = await s.PlanUnlockAsync(w, mine, mine.End);
+            Check("the network refuses it before its end", (await Told(() => s.SendAsync(w, soon, ""))).Contains("non-final"));
+            soon = soon with { LockTime = (uint)height };
+            Check("also when the payment is dated back", (await Told(() => s.SendAsync(w, soon, ""))).Contains("Locktime"));
+            await Block(2); height += 2;
+            var take = await s.PlanUnlockAsync(w, mine, height);
+            // A thief with one of the two keys.
+            foreach (var (name, part) in new[] { ("ML-DSA", 40), ("SLH-DSA", 10) })
+            {
+                using var keys = vault.Keys(w.Info);
+                var signed = new Transaction(take.Inputs, take.Outputs, null, take.LockTime).Sign(_ => keys.VaultSeed(0));
+                // The other signature is spoiled: 2 more bytes for the length and the item count stand in front of it.
+                int at = Find(signed, part == 40 ? Mldsa.SignatureSize : Slhdsa.SignatureSize) + 100;
+                signed[at] ^= 1;
+                var said = (await node.CallAsync("testmempoolaccept", (object)new[] { Convert.ToHexStringLower(signed) }))[0];
+                Check($"a ticket without a good {name} signature stays closed", !said.GetProperty("allowed").GetBoolean() && said.GetRawText().Contains($"Invalid {name} signature"));
+            }
+            await s.SendAsync(w, take, "");
+            await Block();
+            Check($"the GEM come back to the vault: {Amount.Format(take.Value)}", On(box) == take.Value && take.Address == box && take.Value == 300 * Amount.Coin + mine.Reward - take.Fee);
+            Check("the ticket is gone from the list", (await s.TicketsAsync(w)).All(t => t.Owner == first));
+        }
+        finally { await node.StopAsync(); node.Dispose(); vault.Dispose(); }
+    }
+
+    /// <summary>Where the first witness item of this size begins.</summary>
+    private static int Find(byte[] tx, int size)
+    {
+        for (int i = 0; i + 3 < tx.Length; i++) if (tx[i] == 0xfd && (tx[i + 1] | tx[i + 2] << 8) == size && i > 40) return i + 3;
+        throw new Exception("no item of that size");
     }
 
     /// <summary>Mined coins are many and small: makes a few big ones, enough for a bond.</summary>

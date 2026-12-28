@@ -43,6 +43,14 @@ object SelfTest {
             say("signs " + Mldsa.verify(sig, t.signatureHash(0), pub) + " " + sig.size)
             seed.wipe()
             say("validator " + k.validatorSeed(0, 0).hex() + " " + k.validatorSeed(1, 3).hex())
+            val box = Bech32m.encodeVault("gem", k.vaultHash())
+            say("vault $box " + Bech32m.read(Bech32m.encodeVault("gemrt", k.vaultHash()), Network.Local, Network.Local.vaultHeight).contentEquals(k.vaultHash()))
+            say("vault early " + runCatching { Bech32m.read(box, Network.Main, 5000) }.exceptionOrNull()?.message)
+            val v = Transaction(listOf(TxInput("11".padStart(64, 'a'), 3, 5_000_000_000, k.vaultHash(), true)), listOf(TxOutput(1_234_567_890, h), TxOutput(3_765_000_000, k.vaultHash(), vault = true)))
+            say("vault sighash " + v.signatureHash(0).hex())
+            val began = System.nanoTime()
+            say("vault signed " + v.sign { k.vaultSeed() }.size + " " + Transaction.virtualSize(1, 2, true))
+            say("vault ms " + (System.nanoTime() - began) / 1_000_000)
             say("bond " + BondOrder.lockScript(h).hex())
             // The Miner's code as a camera would see it: turned, small, grey and with noise.
             val code = "bitgem:m/192.168.100.200,192.168.100.201:65535/abcdefghijklmnopqrstu_"

@@ -188,12 +188,12 @@ public sealed class ValidatorKeys
         if (!v.TryGetProperty("spendfrom", out var from)) throw new WalletException("Redeem the bond first.");
         if (height < from.GetInt32()) throw new WalletException($"The bond is free from block {from.GetInt32():N0}.");
         if (!v.TryGetProperty("txid", out var txid)) throw new WalletException("The node could not find the bond's transaction.");
-        var target = Bech32m.Decode(to, _net);
+        var (target, closed) = Bech32m.Read(to, _net);
         var bond = new TxInput(txid.GetString()!, v.GetProperty("vout").GetUInt32(), Ors(v.GetProperty("bond")), _payerHash, Convert.FromHexString(v.GetProperty("script").GetString()!));
         List<TxInput> ins = [bond, .. (await CoinsAsync(node)).Take(49)];
         long fee = (Transaction.VirtualSize(ins.Count, 1) + 12) * await RateAsync(node) / 1000 + 1;
         long value = ins.Sum(i => i.Value) + Ors(v.GetProperty("reward")) - Ors(v.GetProperty("penalty")) - fee;
-        return (await SendAsync(node, new Transaction(ins, [new(value, target)], null, (uint)height)), value);
+        return (await SendAsync(node, new Transaction(ins, [new(value, target, Vault: closed)], null, (uint)height)), value);
     }
 
     private async Task<string> SendAsync(NodeCall node, Transaction t)
@@ -464,6 +464,7 @@ public sealed partial class ValidatorService(string folder, string wallet, Netwo
         {
             if (_far is not null) return;
             Height = (await node("getblockcount")).GetInt32();
+            net.Reached(Height);
             Stake = await node("getstakeinfo");
             await ReceiveAsync();
             if (Keys is not { } k) { (State, Known, Problem) = (ValidatorState.None, true, _keyProblem); return; }

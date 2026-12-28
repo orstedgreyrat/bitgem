@@ -1152,6 +1152,33 @@ public partial class MainWindow : Window, IPopup
         // A private key, a throw-away one too.
         var first = App.Mining.Data.Redeem;
         var walletPassword = lastPassword;
+        // The same wallet after Bitgem Wallet gave it a vault account.
+        using (var file = Vault.Open(Path.Combine(App.WalletFolder, "wallets.dat"), walletPassword))
+        {
+            var its = file.Wallets.First(w => w.HasGem);
+            using (var keys = file.Keys(its)) its.Accounts.Add(new() { Address = keys.VaultAddress(0, App.Net), Name = "Vault" });
+            file.Save();
+        }
+        // The vault of the same wallet, for the validator and for its reward.
+        App.Mining.SetRedeem("");
+        ValidatorPart.Refresh();
+        await Until(() => ValidatorPart.ActButton is { IsEffectivelyVisible: true, IsEnabled: true } b && (string?)b.Content == "Connect", 20);
+        Press(ValidatorPart.ActButton);
+        await Until(() => PopPart.IsVisible, 5);
+        Press(Pop("Use my wallet"));
+        await Until(() => Fields().Count == 1, 5);
+        Fields()[0].Text = walletPassword;
+        Press(PopYes);
+        await Until(() => PopItems.Children.OfType<Button>().Any(b => ((string?)b.Content ?? "").EndsWith("Vault")), 15);
+        Shot("05e2-which");
+        Press(PopItems.Children.OfType<Button>().First(b => ((string?)b.Content ?? "").EndsWith("Vault")));
+        await Until(() => (string?)PopYes.Content == "Connect" && PopYes.IsVisible, 10);
+        Press(PopYes);
+        Say(await Until(() => Bech32m.IsVault(App.Mining.Data.Redeem, App.Net) && !PopPart.IsVisible, 10), "the vault of the wallet is connected");
+        Say(M.Data.Address.Length > 0 && !Bech32m.IsVault(M.Data.Address, App.Net), "mining still pays an everyday address");
+        App.Mining.SetReward(App.Mining.Data.Redeem);
+        ValidatorPart.Refresh();
+        Shot("05e3-vault");
         App.Mining.SetRedeem("");
         ValidatorPart.Refresh();
         await Until(() => ValidatorPart.ActButton is { IsEffectivelyVisible: true, IsEnabled: true } b && (string?)b.Content == "Connect", 20);

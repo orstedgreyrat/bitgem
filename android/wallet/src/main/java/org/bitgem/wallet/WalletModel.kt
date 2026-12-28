@@ -32,6 +32,10 @@ data class Ui(
     /** ors per virtual byte: slow, normal, fast */
     val fees: Triple<Double, Double, Double> = Triple(1.0, 1.0, 1.0),
     val receive: String = "",
+    /** The address of the vault, and what is in it. Empty while the network has no vaults yet. [available] is without it. */
+    val vault: String = "",
+    val vaultAvailable: Long = 0,
+    val vaultPending: Long = 0,
     val activity: List<Activity> = emptyList(),
 )
 
@@ -61,7 +65,7 @@ object WalletModel {
 
     fun refreshSoon() { current?.refreshSoon() }
     fun state(a: Activity): String = current?.state(a) ?: ""
-    fun plan(address: String, value: Long?, rate: Double): Payment = now.plan(address, value, rate)
+    fun plan(address: String, value: Long?, rate: Double, fromVault: Boolean = false): Payment = now.plan(address, value, rate, fromVault)
     fun send(p: Payment, note: String): String = now.send(p, note)
     fun stakeAddress(): String = now.stakeAddress()
     fun bond(link: MinerLink, o: BondOrder): Boolean = now.bond(link, o)
@@ -87,6 +91,9 @@ private class OpenWallet(val vault: Vault, private val tell: (OpenWallet, (Ui) -
         const val MIN_CHANGE = 1000L
         /** The server takes 200 kB, and each coin needs 3.8 kB of signature and key; a bond adds up to 8 kB of records. */
         const val MAX_INPUTS = 50
+        /** A coin of a vault needs 11.7 kB. */
+        const val MAX_VAULT_INPUTS = 16
+        const val VAULT_CHAIN = 2
         /** Validators that one wallet can have, one after the other. */
         const val VALIDATORS = 4
     }
@@ -114,6 +121,18 @@ private class OpenWallet(val vault: Vault, private val tell: (OpenWallet, (Ui) -
 
     fun close() { loop?.cancel() }
 
+    private fun boxed(address: String) = own[address]?.first == VAULT_CHAIN
+
+    /** Gives the wallet its vault once the chain is at the first block with vaults. */
+    private fun openBox(height: Int) {
+        if (height < net.vaultHeight || own.values.any { it.first == VAULT_CHAIN }) return
+        if (vault.box.isEmpty()) {
+            val entropy = vault.entropy()
+            try { KeyTree(entropy).use { vault.box = Bech32m.encodeVault(net.hrp, it.vaultHash()) } } finally { entropy.wipe() }
+        }
+        own[vault.box] = VAULT_CHAIN to 0
+    }
+
     fun refreshSoon() { scope.launch { refresh() } }
 
     private fun derive(chain: Int, count: Int) {
@@ -132,12 +151,17 @@ private class OpenWallet(val vault: Vault, private val tell: (OpenWallet, (Ui) -
     @Synchronized
     private fun refresh() {
         try {
-            val j = Server(vault.server).wallet(chains[0] + chains[1])
+            openBox(ui.height)
+            val server = Server(vault.server); val all = chains[0] + chains[1]
+            val box = own.entries.firstOrNull { it.value.first == VAULT_CHAIN }?.key
+            // A server that was not updated does not know vaults: the other addresses still work then.
+            var j = try { server.wallet(if (box == null) all else all + box) } catch (e: WalletException) { if (box == null || e.message?.startsWith(box) != true) throw e; server.wallet(all) }
             val height = j.getInt("height")
+            if (box == null) { openBox(height); if (own.containsKey(vault.box)) j = runCatching { server.wallet(all + vault.box) }.getOrDefault(j) }
             // Addresses used: the next receive address is the first unused one.
             val used = j.getJSONArray("used")
             var receive = vault.nextReceive; var change = vault.nextChange
-            for (k in 0 until used.length()) own[used.getString(k)]?.let { (c, i) -> if (c == 0) receive = maxOf(receive, i + 1) else change = maxOf(change, i + 1) }
+            for (k in 0 until used.length()) own[used.getString(k)]?.takeIf { it.first != VAULT_CHAIN }?.let { (c, i) -> if (c == 0) receive = maxOf(receive, i + 1) else change = maxOf(change, i + 1) }
             if (receive != vault.nextReceive || change != vault.nextChange) {
                 vault.nextReceive = receive; vault.nextChange = change
                 derive(0, receive + AHEAD); derive(1, change + AHEAD)
@@ -153,8 +177,11 @@ private class OpenWallet(val vault: Vault, private val tell: (OpenWallet, (Ui) -
             val f = j.getJSONObject("fees")
             show { it.copy(
                 loading = false, problem = null, height = height, reward = j.getLong("reward"),
-                available = coins.filter { c -> spendable(c) }.sumOf { c -> c.value },
-                pending = coins.filter { c -> c.height < 0 && !spendable(c) && !c.maturing }.sumOf { c -> c.value },
+                available = coins.filter { c -> spendable(c) && !boxed(c.address) }.sumOf { c -> c.value },
+                pending = coins.filter { c -> c.height < 0 && !spendable(c) && !c.maturing && !boxed(c.address) }.sumOf { c -> c.value },
+                vault = if (own.containsKey(vault.box)) vault.box else "",
+                vaultAvailable = coins.filter { c -> spendable(c) && boxed(c.address) }.sumOf { c -> c.value },
+                vaultPending = coins.filter { c -> c.height < 0 && !spendable(c) && boxed(c.address) }.sumOf { c -> c.value },
                 maturing = coins.filter { c -> c.maturing }.sumOf { c -> c.value },
                 fees = Triple(maxOf(1.0, f.getDouble("slow")), maxOf(1.0, f.getDouble("normal")), maxOf(1.0, f.getDouble("fast"))),
                 receive = chains[0][vault.nextReceive], activity = activity,
@@ -179,7 +206,13 @@ private class OpenWallet(val vault: Vault, private val tell: (OpenWallet, (Ui) -
         }
         val conf = t.getInt("confirmations"); val fee = t.getLong("fee")
         val kind = when { t.getBoolean("coinbase") -> Kind.Mined; fromMe > 0 -> Kind.Sent; else -> Kind.Received }
-        val value = if (kind == Kind.Sent) fromMe - toMe - fee else toMe
+        var value = if (kind == Kind.Sent) fromMe - toMe - fee else toMe
+        // Between the everyday addresses and the vault: what arrived on the other side.
+        if (kind == Kind.Sent && other.isEmpty()) {
+            val closed = (0 until ins.length()).any { boxed(ins.getJSONObject(it).optString("address")) }
+            val over = (0 until outs.length()).map { outs.getJSONObject(it) }.filter { own.containsKey(it.optString("address")) && boxed(it.optString("address")) != closed }
+            if (over.isNotEmpty()) { value = over.sumOf { it.getLong("value") }; toMeAddress = over[0].getString("address") }
+        }
         if (value <= 0 && kind != Kind.Sent) return null
         return Activity(kind, t.getString("id"), if (kind == Kind.Sent) other.ifEmpty { toMeAddress } else toMeAddress, value, if (kind == Kind.Sent) fee else 0,
             t.getLong("time"), conf, t.getInt("height"), kind == Kind.Mined && conf < 100)
@@ -197,34 +230,37 @@ private class OpenWallet(val vault: Vault, private val tell: (OpenWallet, (Ui) -
         }
     }
 
-    /** Chooses coins and the fee, as PlanAsync on the PC. A null value sends everything. */
-    fun plan(address: String, value: Long?, rate: Double): Payment {
-        val to = Bech32m.decode(address, net)
-        val list = coins.filter { spendable(it) }.sortedByDescending { it.value }
-            .map { TxInput(it.tx, it.n, it.value, Bech32m.decode(it.address, net)) }
+    /** Chooses coins and the fee, as PlanAsync on the PC. A null value sends everything. The vault pays alone, and only with [fromVault]. */
+    fun plan(address: String, value: Long?, rate: Double, fromVault: Boolean = false): Payment {
+        val to = Bech32m.read(address, net, ui.height); val toVault = Bech32m.isVault(address, net)
+        fun pay(v: Long) = TxOutput(v, to, vault = toVault)
+        val list = coins.filter { spendable(it) && boxed(it.address) == fromVault }.sortedByDescending { it.value }
+            .map { TxInput(it.tx, it.n, it.value, Bech32m.read(it.address, net, ui.height), fromVault) }
         val perK = Math.ceil(rate * 1000).toLong()
-        fun fee(inputs: Int, outputs: Int) = (Transaction.virtualSize(inputs, outputs) * perK + 999) / 1000
-        if (list.isEmpty()) throw WalletException("There is nothing to send in this wallet yet.")
+        val most = if (fromVault) MAX_VAULT_INPUTS else MAX_INPUTS
+        fun fee(inputs: Int, outputs: Int) = (Transaction.virtualSize(inputs, outputs, fromVault) * perK + 999) / 1000
+        if (list.isEmpty()) throw WalletException(if (fromVault) "There is nothing to send in the vault yet." else "There is nothing to send in this wallet yet.")
         if (value == null) {
-            val all = list.take(MAX_INPUTS)
+            val all = list.take(most)
             val f = fee(all.size, 1)
             val rest = all.sumOf { it.value } - f
             if (rest < MIN_CHANGE) throw WalletException("The balance is smaller than the network fee.")
-            return Payment(address.trim(), rest, f, rate, all, listOf(TxOutput(rest, to)), false)
+            return Payment(address.trim(), rest, f, rate, all, listOf(pay(rest)), false)
         }
         if (value < MIN_CHANGE) throw WalletException("The smallest payment is ${Amount.format(MIN_CHANGE)} GEM.")
         var sum = 0L
-        for (n in 1..minOf(list.size, MAX_INPUTS)) {
+        for (n in 1..minOf(list.size, most)) {
             sum += list[n - 1].value
             if (sum < value + fee(n, 1)) continue
             val inputs = list.take(n)
             val change = sum - value - fee(n, 2)
-            if (change < MIN_CHANGE) return Payment(address.trim(), value, sum - value, rate, inputs, listOf(TxOutput(value, to)), false)
-            val outputs = mutableListOf(TxOutput(value, to), TxOutput(change, Bech32m.decode(chains[1][vault.nextChange], net)))
+            if (change < MIN_CHANGE) return Payment(address.trim(), value, sum - value, rate, inputs, listOf(pay(value)), false)
+            // What is left of a vault's coins goes back to the vault.
+            val outputs = mutableListOf(pay(value), if (fromVault) TxOutput(change, list[0].keyHash, vault = true) else TxOutput(change, Bech32m.decode(chains[1][vault.nextChange], net)))
             if (SecureRandom().nextBoolean()) outputs.reverse() // do not show which output is the change
-            return Payment(address.trim(), value, fee(n, 2), rate, inputs, outputs, true)
+            return Payment(address.trim(), value, fee(n, 2), rate, inputs, outputs, !fromVault)
         }
-        if (list.size > MAX_INPUTS && list.sumOf { it.value } > value) throw WalletException("This payment needs too many small coins at once. Send it in smaller parts.")
+        if (list.size > most && list.sumOf { it.value } > value) throw WalletException("This payment needs too many small coins at once. Send it in smaller parts.")
         throw WalletException("Not enough GEM. With the network fee this needs ${Amount.format(value + fee(list.size, 1))} GEM.")
     }
 
@@ -232,7 +268,7 @@ private class OpenWallet(val vault: Vault, private val tell: (OpenWallet, (Ui) -
     fun send(p: Payment, note: String): String {
         val entropy = vault.entropy()
         val raw = try {
-            KeyTree(entropy).use { keys -> Transaction(p.inputs, p.outputs).sign { i -> val (c, n) = own[Bech32m.encode(net.hrp, i.keyHash)]!!; keys.seed(c, n) } }
+            KeyTree(entropy).use { keys -> Transaction(p.inputs, p.outputs).sign { i -> if (i.vault) keys.vaultSeed() else { val (c, n) = own[Bech32m.encode(net.hrp, i.keyHash)]!!; keys.seed(c, n) } } }
         } finally { entropy.wipe() }
         val id = try { Server(vault.server).send(raw) }
         catch (e: WalletException) { throw WalletException("The network did not accept the payment, and no coins were sent. (${e.message})") }
@@ -283,7 +319,7 @@ private class OpenWallet(val vault: Vault, private val tell: (OpenWallet, (Ui) -
                         val lock = made.getString("lock").unhex(); val record = made.getString("record").unhex()
                         val named = if (made.has("name")) made.getString("name").unhex() else null
                         // Whatever the PC says: the GEM stay this wallet's own, the reward goes where this phone showed, and the records carry no GEM.
-                        if (!record.hex().contains(hash.hex() + Bech32m.decode(o.reward, net).hex()) || !lock.contentEquals(BondOrder.lockScript(hash)) || record.firstOrNull() != 0x6a.toByte() || named != null && named.firstOrNull() != 0x6a.toByte())
+                        if (!BondOrder.names(record, hash, Bech32m.read(o.reward, net, ui.height), Bech32m.isVault(o.reward, net)) || !lock.contentEquals(BondOrder.lockScript(hash)) || record.firstOrNull() != 0x6a.toByte() || named != null && named.firstOrNull() != 0x6a.toByte())
                             throw WalletException("Bitgem Miner did not send a bond of this wallet. Nothing was locked.")
                         val outputs = mutableListOf(TxOutput(o.bond, hash, lock), TxOutput(0, hash, record))
                         if (named != null) outputs.add(TxOutput(0, hash, named))
@@ -305,14 +341,15 @@ private class OpenWallet(val vault: Vault, private val tell: (OpenWallet, (Ui) -
         refresh()
         val rate = ui.fees.second
         val value = outputs.sumOf { it.value }
+        fun ready(it: Coin) = spendable(it) && !boxed(it.address)
         fun first() = coins.filter { spendable(it) && it.address == owner }.maxByOrNull { it.value }
-        if (coins.filter { spendable(it) }.sumOf { it.value } < value + Amount.COIN / 10) throw WalletException("Not enough GEM. A validator needs ${Amount.format(value + Amount.COIN / 10)} GEM with the fees.")
+        if (coins.filter { ready(it) }.sumOf { it.value } < value + Amount.COIN / 10) throw WalletException("Not enough GEM. A validator needs ${Amount.format(value + Amount.COIN / 10)} GEM with the fees.")
         if (first() == null) {
             send(plan(owner, Amount.COIN / 100, rate), "Stake: a little GEM for the validator address")
             for (i in 0 until 15) { Thread.sleep(1000); refresh(); if (first() != null) break }
         }
         val mine = first() ?: throw WalletException("The validator address has no GEM yet. Try again in a moment.")
-        val list = (listOf(mine) + coins.filter { spendable(it) && it !== mine }.sortedByDescending { it.value }).map { TxInput(it.tx, it.n, it.value, Bech32m.decode(it.address, net)) }
+        val list = (listOf(mine) + coins.filter { ready(it) && it !== mine }.sortedByDescending { it.value }).map { TxInput(it.tx, it.n, it.value, Bech32m.decode(it.address, net)) }
         val perK = Math.ceil(rate * 1000).toLong()
         val extra = outputs.sumOf { o -> o.raw?.let { it.size + (if (it.size < 253) 1L else 3L) + 8 - 43 } ?: 0L }
         var sum = 0L

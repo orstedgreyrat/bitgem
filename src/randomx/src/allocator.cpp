@@ -31,12 +31,30 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "intrin_portable.h"
 #include "virtual_memory.h"
 #include "common.hpp"
+#ifdef __linux__
+#include <stdlib.h>
+#include <sys/mman.h>
+#endif
 
 namespace randomx {
 
 	template<size_t alignment>
 	void* AlignedAllocator<alignment>::allocMemory(size_t count) {
+#ifdef __linux__
+		// Bitgem: the scratchpads (2 MB) and the cache lie on borders of large pages, so that Linux may use such pages for them.
+		constexpr size_t largePage = 2 * 1024 * 1024;
+		void *mem = nullptr;
+		if (count >= largePage) {
+			if (posix_memalign(&mem, largePage, count) != 0)
+				mem = nullptr;
+			else
+				madvise(mem, count - count % largePage, MADV_HUGEPAGE);
+		}
+		else
+			mem = rx_aligned_alloc(count, alignment);
+#else
 		void *mem = rx_aligned_alloc(count, alignment);
+#endif
 		if (mem == nullptr)
 			throw std::bad_alloc();
 		return mem;

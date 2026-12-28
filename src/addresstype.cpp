@@ -99,6 +99,14 @@ bool ExtractDestination(const CScript& scriptPubKey, CTxDestination& addressRet)
         addressRet = WitnessUnknown{3, vSolutions[0]};
         return true;
     }
+    case TxoutType::WITNESS_V5_VAULT: {
+        addressRet = WitnessUnknown{5, vSolutions[0]};
+        return true;
+    }
+    case TxoutType::WITNESS_V6_VAULT_LOCK: {
+        addressRet = WitnessUnknown{6, vSolutions[0]};
+        return true;
+    }
     case TxoutType::WITNESS_UNKNOWN: {
         addressRet = WitnessUnknown{vSolutions[0][0], vSolutions[1]};
         return true;

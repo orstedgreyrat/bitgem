@@ -25,6 +25,19 @@ object Mldsa {
     @JvmStatic external fun verify(signature: ByteArray, hash: ByteArray, publicKey: ByteArray): Boolean
 }
 
+/** SLH-DSA-SHA2-128s from the same library: the second signature of a vault. */
+object Slhdsa {
+    const val SEED_SIZE = 48
+    const val PUBLIC_KEY_SIZE = 32
+    const val SIGNATURE_SIZE = 7856
+
+    init { System.loadLibrary("bitgem_keys") }
+
+    @JvmStatic external fun publicKey(seed: ByteArray): ByteArray?
+    /** Signs a 32-byte hash, in about a second; the library checks the signature before giving it back. */
+    @JvmStatic external fun sign(seed: ByteArray, hash: ByteArray): ByteArray?
+}
+
 /** An error with a message that can be shown to the user. */
 class WalletException(message: String) : Exception(message)
 
@@ -105,6 +118,31 @@ class KeyTree(entropy: ByteArray) : AutoCloseable {
         return seed
     }
 
+    private fun part(tag: String, size: Int): ByteArray {
+        val mac = Mac.getInstance("HmacSHA512")
+        mac.init(SecretKeySpec(master, "HmacSHA512"))
+        mac.update(tag.toByteArray())
+        mac.update(ByteArray(12)) // account 0, chain 0, index 0
+        val full = mac.doFinal()
+        val seed = full.copyOf(size)
+        full.wipe()
+        return seed
+    }
+
+    /** The secret of the wallet's vault: the ML-DSA-44 seed and the SLH-DSA seed, one after the other. */
+    fun vaultSeed(): ByteArray {
+        val one = part("Bitgem/vault/ML-DSA-44/v1", Mldsa.SEED_SIZE); val two = part("Bitgem/vault/SLH-DSA-SHA2-128s/v1", Slhdsa.SEED_SIZE)
+        return (one + two).also { one.wipe(); two.wipe() }
+    }
+
+    /** The hash of the vault's address: SHA-256 of both public keys. */
+    fun vaultHash(): ByteArray {
+        val seed = vaultSeed(); val one = seed.copyOf(Mldsa.SEED_SIZE); val two = seed.copyOfRange(Mldsa.SEED_SIZE, seed.size)
+        try {
+            return sha256(Mldsa.publicKey(one) ?: throw IllegalStateException("Key generation failed"), Slhdsa.publicKey(two) ?: throw IllegalStateException("Key generation failed"))
+        } finally { seed.wipe(); one.wipe(); two.wipe() }
+    }
+
     /** The key hash of an address: SHA-256 of the ML-DSA public key. */
     fun keyHash(chain: Int, index: Int): ByteArray {
         val seed = seed(chain, index)
@@ -121,6 +159,8 @@ data class Network(val chain: String, val hrp: String) {
     val label get() = when (chain) { "main" -> "Bitgem network"; "test" -> "Test network"; else -> "Practice network" }
     /** The explorer with --wallet-api that a new phone asks. */
     val server get() = if (chain == "main") "https://main.bitgem.org" else "http://testnet.bitgem.org:34480"
+    /** The first block with vault addresses (gem2z...), as nVaultHeight in src/kernel/chainparams.cpp. Before it anyone could take coins sent to one. */
+    val vaultHeight get() = when (chain) { "main" -> 1500; "test" -> 400; else -> practiceVaultHeight }
     companion object {
         /** Whether the main network has its first block: see Network.Launched in wallet-app/Core/Address.cs. */
         const val LAUNCHED = true
@@ -128,6 +168,7 @@ data class Network(val chain: String, val hrp: String) {
         val Main = Network("main", "gem")
         val Test = Network("test", "tgem")
         /** The practice network of one computer, only for tests of debug builds. */
+        var practiceVaultHeight = 0
         val Local = Network("regtest", "gemrt")
     }
 }
@@ -162,6 +203,20 @@ object Bech32m {
         val mod = polymod(expand(hrp) + data + List(6) { 0 }) xor (if (version == 0) 1 else CONST)
         for (i in 0 until 6) data.add((mod shr (5 * (5 - i))) and 31)
         return hrp + "1" + data.joinToString("") { CHARS[it].toString() }
+    }
+
+    /** A vault: witness version 5, written as bech32m with the prefix gem2 and the symbol z, without the 1 that follows a prefix (src/key_io.cpp). */
+    fun encodeVault(hrp: String, hash: ByteArray): String = encode(hrp + "2", hash).let { hrp + "2" + it.substring(hrp.length + 2) }
+    fun isVault(address: String, net: Network) = address.trim().lowercase().startsWith(net.hrp + "2")
+
+    /** The hash of an address of either kind. [height] is that of the chain: a vault can only be paid from its first block on. */
+    fun read(address: String, net: Network, height: Int): ByteArray {
+        if (!isVault(address, net)) return decode(address, net)
+        val a = address.trim()
+        if (a != a.lowercase() && a != a.uppercase()) throw WalletException("The address mixes capital and small letters.")
+        val hash = decode(net.hrp + "21" + a.lowercase().substring(net.hrp.length + 1), net.copy(hrp = net.hrp + "2"))
+        if (height < net.vaultHeight) throw WalletException(if (net.vaultHeight == Int.MAX_VALUE) "Vault addresses do not work on this network yet." else "Vault addresses work from block %,d on.".format(java.util.Locale.US, net.vaultHeight))
+        return hash
     }
 
     /** The 32-byte key hash of an address. Throws [WalletException] that says what is wrong. */

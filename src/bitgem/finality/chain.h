@@ -20,7 +20,10 @@
  *
  * A ticket or a bond is an output of witness version 3 whose script is
  *     <end> OP_CHECKLOCKTIMEVERIFY OP_DROP OP_DUP OP_SHA256 <owner> OP_EQUALVERIFY OP_CHECKSIG
- * so it can only be spent by its owner, and not before the height `end`. The
+ * so it can only be spent by its owner, and not before the height `end`. When
+ * the owner is a vault it is an output of witness version 6 instead, the SHA256
+ * of `end` (4 bytes) and the vault's hash, which only both signatures of the
+ * vault can spend, and not before `end` either (docs/VAULT.md section 4). The
  * same transaction says what it is in an OP_RETURN output that starts with
  * "GEMS" and a kind byte. Seals and proofs of double seals are OP_RETURN
  * outputs of ordinary transactions, so they travel and are mined like any
@@ -40,10 +43,10 @@ enum class Kind : uint8_t { TICKET = 1, BOND = 2, DELEGATE = 3, SEAL = 4, DOUBLE
 /** What the owner of an open bond can order. */
 enum class BondOrder : uint8_t { STOP_RENEWING = 0, RENEW = 1, REDEEM = 2 };
 
-/** The script of a ticket or bond. */
-CScript LockScript(int end, const uint256& owner);
-/** The output that pays to it: witness version 3, SHA256 of the script. */
-CScript LockOutput(int end, const uint256& owner);
+/** What a witness that spends a ticket or bond shows last: its script, or for a vault `end` as 4 bytes. */
+CScript LockScript(int end, const Owner& owner);
+/** The output of a ticket or bond: witness version 3 and the SHA256 of the script, or version 6 for a vault. */
+CScript LockOutput(int end, const Owner& owner);
 /** Id of an output in the ledger. */
 Id OutputId(const COutPoint& out);
 
@@ -52,12 +55,12 @@ CScript RecordOutput(std::span<const unsigned char> record);
 /** The record of an output, without the tag, if it carries one. */
 std::optional<std::vector<unsigned char>> ReadRecord(const CScript& script);
 
-std::vector<unsigned char> TicketRecord(uint8_t vout, Lock lock, const Id& validator, int end, const uint256& owner);
+std::vector<unsigned char> TicketRecord(uint8_t vout, Lock lock, const Id& validator, int end, const Owner& owner);
 /** `signature` by the validator key over BondMessage(owner, commission_bp, end). */
 std::vector<unsigned char> BondRecord(uint8_t vout, int commission_bp, int end, const uint256& owner,
                                       std::span<const unsigned char> validator_key, std::span<const unsigned char> signature);
 /** `signature` by the validator key over OpenBondMessage(owner, payee, commission_bp, period, renew). The output is LockOutput(0, owner). */
-std::vector<unsigned char> OpenBondRecord(uint8_t vout, int commission_bp, uint8_t period, bool renew, const uint256& owner, const uint256& payee,
+std::vector<unsigned char> OpenBondRecord(uint8_t vout, int commission_bp, uint8_t period, bool renew, const Owner& owner, const Owner& payee,
                                           std::span<const unsigned char> validator_key, std::span<const unsigned char> signature);
 /** Valid when the same transaction spends a plain output of the bond's owner. */
 std::vector<unsigned char> BondOrderRecord(const Id& validator, BondOrder order);

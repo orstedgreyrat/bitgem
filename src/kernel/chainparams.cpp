@@ -109,6 +109,7 @@ class CMainParams : public CChainParams {
 public:
     CMainParams(const MainNetOptions& opts) {
         m_chain_type = ChainType::MAIN;
+        consensus.nVaultHeight = 1500; // about 30 Dec 2026: addresses with two signatures (docs/VAULT.md). Every node must be updated before this block
         consensus.nFinalityHeight = 0; // in the rules from the first block
         consensus.signet_blocks = false;
         consensus.signet_challenge.clear();
@@ -198,6 +199,7 @@ public:
         consensus.nFastHeight = 215; // 23 Dec 2026: one minute blocks, 10 blocks until mined coins can be spent, 10 blocks of 10,000 GEM to try staking
         consensus.nFastEndHeight = 270; // staking tried: back to the times of the main network
         consensus.nOpenBondHeight = 600; // 23 Dec 2026: every node of the test network must be updated before this block
+        consensus.nVaultHeight = 400; // 28 Dec 2026: addresses with two signatures (docs/VAULT.md)
         consensus.nFinalityStartTickets = 10; // few people test: 1,000 GEM in tickets start the seals here, 100,000 GEM on the main network
         consensus.signet_blocks = false;
         consensus.signet_challenge.clear();
@@ -469,6 +471,7 @@ public:
         consensus.nFastHeight = opts.fast_height;
         consensus.nBalanceListInterval = opts.balance_list_interval;
         consensus.nKeepBlocks = opts.keep_blocks;
+        consensus.nVaultHeight = opts.vault_height;
 
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].bit = 28;
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].nStartTime = 0;

@@ -208,24 +208,57 @@ public sealed class ShareChain(Network net, PoolRules rules)
     /// <summary>Who a new share pays, with weights: the share itself, its uncles and the window before it. At most <see cref="PoolRules.MaxOutputs"/> addresses.</summary>
     public List<(string Address, BigInteger Weight)> Weights(ShareNode? parent, ShareInfo info)
     {
-        var w = new Dictionary<string, BigInteger>();
-        void Add(string a, BigInteger v) => w[a] = w.GetValueOrDefault(a) + v;
-        void Count(ShareInfo i)
+        // The window before the share is the same for every member, so it is counted once until a new share comes.
+        if (parent is not null && !_windows.ContainsKey(parent))
         {
-            Add(i.Address, ShareNode.Work(i.Target));
-            foreach (var u in i.Uncles)
-            {
-                if (Get(u) is not { } uncle) continue;
-                var work = ShareNode.Work(uncle.Info.Target);
-                // The uncle gets 80%, the share that takes it in the rest.
-                Add(uncle.Info.Address, work * 4 / 5);
-                Add(i.Address, work - work * 4 / 5);
-            }
+            if (_windows.Count > 3) _windows.Clear();
+            var all = new Dictionary<string, BigInteger>();
+            int seen = 1;
+            for (var n = parent; n is not null && seen < rules.Window; n = n.Parent, seen++) Tally(all, n.Info);
+            var sorted = all.Select(x => (Address: x.Key, Weight: x.Value)).ToList();
+            sorted.Sort(Larger);
+            _windows[parent] = (all, sorted);
         }
-        Count(info);
-        int seen = 1;
-        for (var n = parent; n is not null && seen < rules.Window; n = n.Parent, seen++) Count(n.Info);
-        return [.. w.OrderByDescending(x => x.Value).ThenBy(x => x.Key, StringComparer.Ordinal).Take(rules.MaxOutputs).Select(x => (x.Key, x.Value))];
+        // The share itself changes only a few of the sums: those leave the sorted list and come back in their new place.
+        var own = new Dictionary<string, BigInteger>();
+        Tally(own, info);
+        if (parent is null) return [.. own.Select(x => (x.Key, x.Value)).Order(Comparer<(string, BigInteger)>.Create(Larger)).Take(rules.MaxOutputs)];
+        var (sums, before) = _windows[parent];
+        var list = new List<(string Address, BigInteger Weight)>(before.Count + own.Count);
+        foreach (var x in before) if (!own.ContainsKey(x.Address)) list.Add(x);
+        foreach (var (address, more) in own)
+        {
+            var x = (address, sums.GetValueOrDefault(address) + more);
+            int at = list.BinarySearch(x, Comparer<(string, BigInteger)>.Create(Larger));
+            list.Insert(at < 0 ? ~at : at, x);
+        }
+        if (list.Count > rules.MaxOutputs) list.RemoveRange(rules.MaxOutputs, list.Count - rules.MaxOutputs);
+        return list;
+    }
+
+    private readonly Dictionary<ShareNode, (Dictionary<string, BigInteger> Sums, List<(string Address, BigInteger Weight)> Sorted)> _windows = [];
+    private static int Larger((string Address, BigInteger Weight) a, (string Address, BigInteger Weight) b) => b.Weight.CompareTo(a.Weight) is var c and not 0 ? c : string.CompareOrdinal(a.Address, b.Address);
+
+    private readonly Dictionary<string, byte[]> _scripts = [];
+    private byte[] ScriptOf(string address)
+    {
+        if (_scripts.TryGetValue(address, out var s)) return s;
+        if (_scripts.Count > 10_000) _scripts.Clear();
+        return _scripts[address] = BlockDraft.PayTo(address, net);
+    }
+
+    private void Tally(Dictionary<string, BigInteger> w, ShareInfo i)
+    {
+        void Add(string a, BigInteger v) => w[a] = w.GetValueOrDefault(a) + v;
+        Add(i.Address, ShareNode.Work(i.Target));
+        foreach (var u in i.Uncles)
+        {
+            if (Get(u) is not { } uncle) continue;
+            var work = ShareNode.Work(uncle.Info.Target);
+            // The uncle gets 80%, the share that takes it in the rest.
+            Add(uncle.Info.Address, work * 4 / 5);
+            Add(i.Address, work - work * 4 / 5);
+        }
     }
 
     /// <summary>The outputs that pay <paramref name="reward"/>, followed by the commitment of the share.</summary>
@@ -238,7 +271,7 @@ public sealed class ShareChain(Network net, PoolRules rules)
         // What rounding leaves goes to the largest part.
         parts[0] = (parts[0].Address, parts[0].Value + rest - parts.Sum(x => x.Value));
         if (fee > 0) parts.Add((rules.FeeTo, fee));
-        var list = parts.Where(x => x.Value > 0).Select(x => (x.Value, BlockDraft.PayTo(Bech32m.Decode(x.Address, net)))).ToList();
+        var list = parts.Where(x => x.Value > 0).Select(x => (x.Value, ScriptOf(x.Address))).ToList();
         list.Add((0, info.Commitment(net, rules.Tag)));
         return list;
     }
@@ -270,7 +303,7 @@ public sealed class ShareChain(Network net, PoolRules rules)
         if (i.Previous.Length > 0 && parent is null && !history) return "its parent is not known";
         if (parent is not null && i.Height != parent.Height + 1 || i.Previous.Length == 0 && i.Height != 0) return "wrong height";
         if (s.Time > new DateTimeOffset(now).ToUnixTimeSeconds() + PoolRules.Ahead) return "too far in the future";
-        try { Bech32m.Decode(i.Address, net); } catch (WalletException) { return "not an address of this network"; }
+        try { Bech32m.Read(i.Address, net); } catch (WalletException) { return "not an address of this network"; }
         if (i.Address != i.Address.ToLowerInvariant()) return "the address is not written in small letters";
         var root0 = s.Branch.Aggregate(BlockDraft.Twice(s.Coinbase), (h, b) => BlockDraft.Twice([.. h, .. b]));
         if (!root0.AsSpan().SequenceEqual(s.Header.AsSpan(36, 32))) return "the coinbase is not in the block";
@@ -311,6 +344,7 @@ public sealed class ShareChain(Network net, PoolRules rules)
         var work = ShareNode.Work(s.Info.Target) + s.Info.Uncles.Select(Get).Where(u => u is not null).Aggregate(BigInteger.Zero, (a, u) => a + ShareNode.Work(u!.Info.Target));
         var node = new ShareNode { Share = s, Parent = parent, Height = s.Info.Height, Total = (parent?.Total ?? 0) + work, Commitment = commitment };
         _nodes[s.Id] = node;
+        _windows.Clear();
         if (Tip is not null && node.Total <= Tip.Total) return false;
         Tip = node;
         Prune();
@@ -340,7 +374,7 @@ public sealed class ShareChain(Network net, PoolRules rules)
 /// <summary>Mining together: the share chain, its checks and the connections to other members.</summary>
 public sealed class PoolService : IDisposable
 {
-    private const int MaxLine = 16 << 20, MaxPeers = 24, Batch = 1000;
+    private const int MaxLine = 16 << 20, MaxPeers = 2000, MaxNew = 200, Batch = 1000;
     private readonly Network _net;
     private readonly Node _node;
     private readonly ShareChain _chain;
@@ -376,7 +410,8 @@ public sealed class PoolService : IDisposable
     /// <summary>A phone that has no node joined, or one sent the nonce of a share it found.</summary>
     public event Action<LightMember>? LightJoined;
     public event Action<LightMember, string, uint, byte[]>? LightFound;
-    private const int MaxLights = 16;
+    /// <summary>Wrong answers of a phone after which this member leaves it.</summary>
+    private const int MaxWrong = 5;
 
     /// <summary>A light member: a phone without a node. This member makes its work from its own node and the share chain,
     /// with the reward of the share paid to the phone's address, and passes the shares it finds on.</summary>
@@ -385,10 +420,14 @@ public sealed class PoolService : IDisposable
         internal Peer Peer { get; init; } = null!;
         public string Address { get; init; } = "";
         internal double FoundAt;
+        private int _wrong;
+        /// <summary>It sent something that is no share. Checking that costs a RandomX hash, so not for ever.</summary>
+        internal void Wrong() { if (++_wrong >= MaxWrong) Peer.Close(); }
         public string Name => Peer.Name;
         public void Send(object message) => Peer.Send(message);
     }
 
+    private int Taken { get { lock (_peers) return _peers.Count(p => p.Ready || p.Light is not null); } }
     public LightMember[] Lights { get { lock (_peers) return [.. _peers.Where(p => p.Light is not null).Select(p => p.Light!)]; } }
     public string MyAddress { get; set; } = "";
     /// <summary>The fee of the pool is of this computer too.</summary>
@@ -435,7 +474,12 @@ public sealed class PoolService : IDisposable
     public bool Synced { get { lock (_lock) return _chain.Tip is null || _chain.Complete(_chain.Tip); } }
 
     /// <summary>The outputs of a new share on the tip that pays <paramref name="address"/>, or null while the share chain is not complete here.</summary>
-    public (ShareInfo Info, List<(long Value, byte[] Script)> Outputs, uint Time)? Plan(string address, long reward)
+    public (ShareInfo Info, List<(long Value, byte[] Script)> Outputs, uint Time)? Plan(string address, long reward) => PlanOn(address, reward) is { } p ? (p.Info, p.Outputs, p.Time) : null;
+
+    /// <summary>The outputs of a planned share once more, so that nobody needs to keep them.</summary>
+    public List<(long Value, byte[] Script)> Again(ShareNode? parent, ShareInfo info, long reward) { lock (_lock) return _chain.Payments(parent, info, reward); }
+
+    public (ShareNode? Parent, ShareInfo Info, List<(long Value, byte[] Script)> Outputs, uint Time)? PlanOn(string address, long reward)
     {
         lock (_lock)
         {
@@ -443,7 +487,7 @@ public sealed class PoolService : IDisposable
             if (tip is not null && !_chain.Complete(tip)) return null;
             var info = new ShareInfo(tip?.Share.Id ?? "", _chain.UncleChoice(tip), address, (tip?.Height ?? -1) + 1, _chain.NextTarget(tip));
             var time = (uint)Math.Max(DateTimeOffset.UtcNow.ToUnixTimeSeconds(), _chain.MedianTime(tip) + 1);
-            return (info, _chain.Payments(tip, info, reward), time);
+            return (tip, info, _chain.Payments(tip, info, reward), time);
         }
     }
 
@@ -487,6 +531,18 @@ public sealed class PoolService : IDisposable
             var all = w.Aggregate(BigInteger.Zero, (a, x) => a + x.Weight);
             var fee = Rules.Fee / 100.0;
             return all.IsZero ? 0 : (double)(w.FirstOrDefault(x => x.Address == address).Weight * 1_000_000 / all) / 1_000_000 * (1 - fee) + (MyFee && address == MyAddress ? fee : 0);
+        }
+    }
+
+    /// <summary>The same for everybody at once.</summary>
+    public Dictionary<string, double> Parts()
+    {
+        lock (_lock)
+        {
+            if (_chain.Tip is not { } tip) return [];
+            var w = _chain.Weights(tip.Parent, tip.Info);
+            var all = (double)w.Aggregate(BigInteger.Zero, (a, x) => a + x.Weight);
+            return w.ToDictionary(x => x.Address, x => (double)x.Weight / all * (1 - Rules.Fee / 100.0));
         }
     }
 
@@ -565,7 +621,7 @@ public sealed class PoolService : IDisposable
         if (own.Value <= main && !history)
         {
             string[] me = MyFee && Rules.FeeTo != MyAddress ? [MyAddress, Rules.FeeTo] : [MyAddress];
-            var scripts = me.Where(a => a.Length > 0).Select(a => BlockDraft.PayTo(Bech32m.Decode(a, _net))).ToList();
+            var scripts = me.Where(a => a.Length > 0).Select(a => BlockDraft.PayTo(a, _net)).ToList();
             var mine = share.Outputs().Where(o => scripts.Any(s => o.Script.AsSpan().SequenceEqual(s))).Sum(o => o.Value);
             PoolBlock?.Invoke(share, mine);
         }
@@ -739,7 +795,8 @@ public sealed class PoolService : IDisposable
     {
         lock (_peers)
         {
-            if (_peers.Count >= MaxPeers) { p.Close(); return; }
+            // Members and phones share the places. Those that did not speak yet have a few of their own, so that they cannot take all.
+            if (!p.Outgoing && _peers.Count(o => !o.Ready && o.Light is null) >= MaxNew) { p.Close(); return; }
             _peers.Add(p);
         }
         p.Start();
@@ -790,7 +847,9 @@ public sealed class PoolService : IDisposable
     {
         Peer[] all;
         lock (_peers) all = [.. _peers.Where(p => p != except && p.Ready)];
-        foreach (var p in all) p.Send(message);
+        // Written once: a share of a large pool is long, and it goes to everybody.
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(message);
+        foreach (var p in all) p.Send(bytes);
     }
 
     private void Received(Peer p, JsonElement m)
@@ -806,8 +865,8 @@ public sealed class PoolService : IDisposable
             case "light":
                 if (p.Light is not null || p.Ready || m.GetProperty("net").GetString() != _net.Hrp) { p.Close(); return; }
                 var pay = m.GetProperty("address").GetString() ?? "";
-                try { Bech32m.Decode(pay, _net); } catch (WalletException) { p.Send(new { t = "refused", why = "not a GEM address of this network" }); p.Close(); return; }
-                if (Lights.Length >= MaxLights) { p.Send(new { t = "refused", why = "this member helps enough phones" }); p.Close(); return; }
+                try { Bech32m.Decode(pay, _net); } catch (WalletException) { p.Last(new { t = "refused", why = "not a GEM address of this network" }); return; }
+                if (Taken >= MaxPeers) { p.Last(new { t = "refused", why = "this member helps enough miners" }); return; }
                 p.Light = new LightMember { Peer = p, Address = pay };
                 _log($"A phone joined as a light member ({p.Name})", false);
                 LightJoined?.Invoke(p.Light);
@@ -847,6 +906,7 @@ public sealed class PoolService : IDisposable
                     p.Address = Key(ip, port.GetInt32());
                     Learn(p.Address, true);
                 }
+                if (!p.Ready && !p.Outgoing && Taken >= MaxPeers) { p.Quiet = true; p.Close(); return; }
                 if (!p.Ready) { p.Ready = true; _log($"Connected to a pool member ({p.Name}) · {Peers} in all", false); p.Send(new { t = "getpeers" }); }
                 var tip = m.GetProperty("tip").GetString() ?? "";
                 lock (_lock) if (tip.Length > 0 && !_chain.Has(tip)) p.Send(new { t = "get", id = tip, n = Batch });
@@ -918,8 +978,10 @@ public sealed class PoolService : IDisposable
         private readonly System.Net.Sockets.NetworkStream _stream = client.GetStream();
         /// <summary>Where the member can be reached; for one that connected here, its address with the port that it named.</summary>
         public string? Address { get; set; } = address;
-        public string Name => Address ?? client.Client.RemoteEndPoint?.ToString() ?? "?";
-        public System.Net.IPAddress? Remote => (client.Client.RemoteEndPoint as System.Net.IPEndPoint)?.Address;
+        /// <summary>Read once: a closed connection does not know it any more, and the name is still needed then.</summary>
+        private readonly System.Net.IPEndPoint? _end = client.Client.RemoteEndPoint as System.Net.IPEndPoint;
+        public string Name => Address ?? _end?.ToString() ?? "?";
+        public System.Net.IPAddress? Remote => _end?.Address;
         public bool Outgoing { get; init; }
         public string Me { get; set; } = "";
         /// <summary>Closed as a second connection to the same member: not worth a line in the log.</summary>
@@ -961,15 +1023,24 @@ public sealed class PoolService : IDisposable
             Close();
         }
 
-        public void Send(object message)
+        /// <summary>Bytes that wait for this member. One that does not read them must not fill the memory here.</summary>
+        private long _queued;
+        private const long MaxQueued = 48 << 20;
+
+        public void Send(object message) => Send(JsonSerializer.SerializeToUtf8Bytes(message));
+        public void Send(byte[] bytes) => _ = SendAsync(bytes);
+        /// <summary>Sends this and then closes.</summary>
+        public void Last(object message) => _ = Task.Run(async () => { await SendAsync(JsonSerializer.SerializeToUtf8Bytes(message)); Close(); });
+
+        private Task SendAsync(byte[] bytes)
         {
-            var bytes = JsonSerializer.SerializeToUtf8Bytes(message);
-            _ = Task.Run(async () =>
+            if (Interlocked.Add(ref _queued, bytes.Length) > MaxQueued && bytes.Length < MaxQueued) { Close(); return Task.CompletedTask; }
+            return Task.Run(async () =>
             {
                 await _write.WaitAsync();
                 try { await _stream.WriteAsync(bytes); _stream.WriteByte((byte)'\n'); }
                 catch (Exception e) when (e is IOException or ObjectDisposedException or InvalidOperationException) { Close(); }
-                finally { _write.Release(); }
+                finally { _write.Release(); Interlocked.Add(ref _queued, -bytes.Length); }
             });
         }
 
