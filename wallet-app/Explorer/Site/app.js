@@ -627,18 +627,18 @@ function plotFirst(canvas, { start, opened, height, tip, seconds, real, started 
 async function holders() {
   if (!summary) await loadSummary();
   const d = await api("holders"), part = v => d.total ? 100 * v / d.total : 0;
-  const kinds = { stake: "Locked stake", vault: "Vault" };
+  const kinds = { bond: "Validator bond", stake: "Locked stake", vault: "Vault" };
   view.innerHTML = `<div class="page-head"><h1>Holders</h1></div>
   <div class="cards4 cards5">
     <div class="card"><div class="d">Mined so far</div><div class="v">${num(d.total / COIN)} <span class="unit">GEM</span></div><div class="d">${(Math.floor(10000 * d.total / MOST) / 100).toFixed(2)}% of the max supply</div></div>
     <div class="card"><div class="d">Max supply</div><div class="v">${num(MOST / COIN)} <span class="unit">GEM</span></div><div class="d">Never more</div></div>
     <div class="card"><div class="d">Holders</div><div class="v">${num(d.count)}</div></div>
     <div class="card"><div class="d">In the 10 largest</div><div class="v">${part(d.top10).toFixed(1)}%</div></div>
-    <div class="card"><div class="d">Locked in stakes</div><div class="v">${num(d.staked / COIN)} <span class="unit">GEM</span></div></div>
+    <div class="card"><div class="d">Locked</div><div class="v">${num((d.staked + (d.bonds ?? 0)) / COIN)} <span class="unit">GEM</span></div>${d.bonds ? `<div class="d">${num(d.bonds / COIN)} validator bond, ${num(d.staked / COIN)} stake</div>` : ""}</div>
   </div>
   <div class="section"><h2>${d.count > d.list.length ? `The ${d.list.length} largest` : "All addresses"}</h2><span class="dim small">At block ${num(d.height)}</span></div>
   <div class="card"><table class="list holders"><tr><th class="n">#</th><th>Address</th><th class="r b">Balance</th><th class="r s">Share</th></tr>
-    ${d.list.map((h, i) => `<tr><td class="n dim">${i + 1}</td><td><a class="mono small" href="#/address/${esc(h.address)}" title="${esc(h.address)}">${cut(h.address, 10, 6)}</a>${kinds[h.kind] ? ` <span class="badge">${kinds[h.kind]}</span>` : ""}</td>
+    ${d.list.map((h, i) => `<tr><td class="n dim">${i + 1}</td><td><a class="mono small" href="#/address/${esc(h.address)}" title="${esc(h.address)}">${cut(h.address, 10, 6)}</a>${kinds[h.kind] ? ` <span class="badge ${h.kind}">${kinds[h.kind]}</span>` : ""}</td>
       <td class="r b">${gem(h.balance, 2)}</td><td class="r s">${part(h.balance).toFixed(2)}%<div class="part"><i style="width:${part(h.balance)}%"></i></div></td></tr>`).join("")}
   </table></div>
   <p class="dim small">An address is not a person: one person can have many addresses, and a pool or an exchange holds coins of many people. GEM in contract accounts are not in this list.</p>`;
@@ -696,7 +696,7 @@ function txBox(t, me) {
         <span class="sig">${safe(i) ? `<span class="badge">${esc(i.signature)}</span> quantum-resistant ${i.signature.includes("+") ? "signatures" : "signature"} · ${num(i.witnessBytes)} bytes` : esc(i.signature)}</span></span>
         <span class="amt">${gem(i.value)} <span class="unit">GEM</span></span></div>`).join("");
   const outs = t.outs.map(o => `<div class="io ${me && o.address === me ? "me" : ""}"><span class="addr">${o.kind === "call" ? `<a href="#/account/${esc(o.address)}">${esc(o.address)}</a><span class="sig"><span class="badge">Contract call</span></span>` : o.address ? `<a href="#/address/${esc(o.address)}">${esc(o.address)}</a>` : o.kind === "data" ? `<span class="dim">OP_RETURN data</span>` : `<span class="dim">${esc(o.kind)}</span>`}
-      ${o.kind === "call" ? "" : o.spentBy ? `<span class="sig">Spent in <a href="#/tx/${o.spentBy}">${cut(o.spentBy)}</a></span>` : o.address ? `<span class="sig">Unspent</span>` : ""}${o.kind === "stake" ? ` <span class="sig"><span class="badge">Locked stake</span></span>` : ""}</span>
+      ${o.kind === "call" ? "" : o.spentBy ? `<span class="sig">Spent in <a href="#/tx/${o.spentBy}">${cut(o.spentBy)}</a></span>` : o.address ? `<span class="sig">Unspent</span>` : ""}${o.kind === "stake" || o.kind === "bond" ? ` <span class="sig"><span class="badge ${o.kind}">${o.kind === "bond" ? "Validator bond" : "Locked stake"}</span></span>` : ""}</span>
       <span class="amt">${gem(o.value)} <span class="unit">GEM</span></span></div>`).join("");
   let net = null;
   if (me) net = t.outs.filter(o => o.address === me).reduce((a, o) => a + o.value, 0) - t.ins.filter(i => i.address === me).reduce((a, i) => a + i.value, 0);

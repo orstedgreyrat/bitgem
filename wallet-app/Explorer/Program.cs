@@ -165,8 +165,9 @@ namespace Bitgem.Explorer
             app.MapGet("/api/address/{address}", (string address) =>
             {
                 address = address.Trim().ToLowerInvariant();
-                try { Bech32m.Read(address, x.Net); } catch (WalletException e) { return Results.BadRequest(new { error = e.Message }); }
                 var info = x.Index.Address(address);
+                // The address of a locked bond or stake cannot be paid, but it is on the chain.
+                if (info is null) try { Bech32m.Read(address, x.Net); } catch (WalletException e) { return Results.BadRequest(new { error = e.Message }); }
                 return Ok(new
                 {
                     address,
@@ -194,6 +195,7 @@ namespace Bitgem.Explorer
                     count = all.Count,
                     total = all.Sum(h => h.Balance),
                     staked = all.Where(h => h.Kind == "stake").Sum(h => h.Balance),
+                    bonds = all.Where(h => h.Kind == "bond").Sum(h => h.Balance),
                     top10 = all.Take(10).Sum(h => h.Balance),
                     list = all.Take(100).Select(h => new { address = h.Address, balance = h.Balance, kind = h.Kind, txs = h.Txs }),
                 });

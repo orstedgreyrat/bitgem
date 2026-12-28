@@ -60,7 +60,7 @@ public sealed class AddressInfo
 /// every address. Bitgem nodes keep no address index, so the explorer builds its own from the blocks.
 /// Kept in memory; a new coin has a small chain. Follows the node's best chain, also when it changes (reorganization).
 /// </summary>
-public sealed class ChainIndex
+public sealed partial class ChainIndex
 {
     private readonly object _lock = new();
     private readonly List<BlockInfo> _blocks = [];
@@ -81,6 +81,9 @@ public sealed class ChainIndex
     {
         lock (_lock) return _addresses.TryGetValue(address, out var a) ? (a.Received, a.Sent, [.. a.Txs.AsEnumerable().Reverse().Select(id => _txs[id])]) : null;
     }
+    [System.Text.RegularExpressions.GeneratedRegex("^6a(?:4d....|4c..|[0-4][0-9a-f])47454d53(?:02|07|09)([0-9a-f]{2})")]
+    private static partial System.Text.RegularExpressions.Regex BondRecord();
+
     private (string Tip, List<Holder> List) _holders = ("", []);
     /// <summary>Every address that has GEM, the largest balance first. GEM in contract accounts are not coins of an address and are not here.</summary>
     public List<Holder> Holders()
@@ -171,7 +174,10 @@ public sealed class ChainIndex
             var witness = i.TryGetProperty("txinwitness", out var w) ? w.EnumerateArray().Select(x => x.GetString()!.Length / 2).ToList() : [];
             ins.Add(new(prev, n, o?.Address, o?.Value ?? 0, SignatureOf(witness), witness.Sum()));
         }
-        var outs = t.GetProperty("vout").EnumerateArray().Select(o =>
+        // A record says which output is the bond of a validator: "GEMS", the kind (2 and 7 a new bond, 9 more GEM in it), the output.
+        var bonds = t.GetProperty("vout").EnumerateArray().Select(o => BondRecord().Match(o.GetProperty("scriptPubKey").GetProperty("hex").GetString() ?? ""))
+            .Where(m => m.Success).Select(m => Convert.ToInt32(m.Groups[1].Value, 16)).ToHashSet();
+        var outs = t.GetProperty("vout").EnumerateArray().Select((o, at) =>
         {
             var s = o.GetProperty("scriptPubKey");
             var type = s.TryGetProperty("type", out var ty) ? ty.GetString() ?? "" : "";
@@ -179,10 +185,10 @@ public sealed class ChainIndex
             var hex = s.GetProperty("hex").GetString() ?? "";
             // A contract call (OP_4 and 20 bytes): booked under the account it names, as 0x...
             if (hex.Length == 44 && hex.StartsWith("5414")) return new TxOut("0x" + hex[4..], Ors(o.GetProperty("value")), "call");
-            var kind = type == "nulldata" ? "data" : hex.StartsWith("5320") || hex.StartsWith("5620") ? "stake" : address is not null && hex.StartsWith("5220") ? "gem" : address is not null && hex.StartsWith("5520") ? "vault" : type;
+            var kind = type == "nulldata" ? "data" : hex.StartsWith("5320") || hex.StartsWith("5620") ? bonds.Contains(at) ? "bond" : "stake" : address is not null && hex.StartsWith("5220") ? "gem" : address is not null && hex.StartsWith("5520") ? "vault" : type;
             return new TxOut(address, Ors(o.GetProperty("value")), kind);
         }).ToList();
-        var stake = ins.Any(i => i.PrevTx is not null && _txs.TryGetValue(i.PrevTx, out var p) && i.PrevN < p.Outs.Count && p.Outs[i.PrevN].Kind == "stake");
+        var stake = ins.Any(i => i.PrevTx is not null && _txs.TryGetValue(i.PrevTx, out var p) && i.PrevN < p.Outs.Count && p.Outs[i.PrevN].Kind is "stake" or "bond");
         long f = stake ? 0 : fee ?? (t.TryGetProperty("fee", out var fe) ? Ors(fe) : coinbase || settlement ? 0 : Math.Max(0, ins.Sum(i => i.Value) - outs.Sum(o => o.Value)));
         return new TxInfo
         {

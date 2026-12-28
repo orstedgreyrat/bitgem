@@ -176,6 +176,7 @@ table.list .r { text-align: right; }
   .three .d { font-size: 12px; }
 }
 .badge.bad { background: #5a1f2a; color: #ff9aa8; }
+.badge.bond { background: #3d2f7a; color: #cfc6ff; }
 .cards4 .v.small-v { font-size: 16px; line-height: 1.35; }
 
 /* Rewards */
