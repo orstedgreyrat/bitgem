@@ -177,6 +177,14 @@ namespace Bitgem.Explorer
                     txs = (info?.Txs ?? []).Take(50).Select(t => Tx(x, t)),
                 });
             });
+            // When each block of the first 31 days came, in seconds after block 0.
+            app.MapGet("/api/start", () =>
+            {
+                long birth = x.Index.Block(0)?.Time ?? 0;
+                var after = new List<long>();
+                for (int h = 0; x.Index.Block(h) is { } b && b.Time - birth <= 31 * 86400; h++) after.Add(b.Time - birth);
+                return Ok(new { birth, after });
+            });
             app.MapGet("/api/holders", () =>
             {
                 var all = x.Index.Holders();
