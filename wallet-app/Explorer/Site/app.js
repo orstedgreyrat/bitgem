@@ -93,7 +93,7 @@ function render() {
   route = parts[0] || "home";
   document.querySelectorAll("nav a").forEach(a => a.classList.toggle("on", a.dataset.nav === route || (route === "block" && a.dataset.nav === "blocks")));
   window.scrollTo(0, 0);
-  const page = { home: home, blocks: () => blocks(parts[1]), validators: validators, block: () => block(parts[1], parts[2]), tx: () => tx(parts[1]), address: () => address(parts[1]), account: () => account(parts[1]) }[route];
+  const page = { home: home, blocks: () => blocks(parts[1]), validators: validators, rewards: rewards, holders: holders, block: () => block(parts[1], parts[2]), tx: () => tx(parts[1]), address: () => address(parts[1]), account: () => account(parts[1]) }[route];
   if (!page) return missing("This page does not exist");
   page().catch(x => missing(x.message));
 }
@@ -122,19 +122,23 @@ async function home() {
   </div></section>
   <div class="grid">
     <div><div class="label">Transaction fees</div><div class="card" id="fees"></div></div>
-    <div><div class="label">Difficulty and block time</div><div class="card" id="pace"></div></div>
+    <div><div class="label"><span id="pace-title"></span><span class="side" id="pace-tabs"><button data-tab="difficulty">difficulty</button> | <button data-tab="halving">halving</button></span></div><div class="card" id="pace"></div></div>
     <div><div class="card"><div class="stat-title" style="text-align:center">Next block <span class="dim small" id="next-info"></span></div>
       <div class="goggles" id="goggles"><canvas></canvas><div class="empty" hidden>The next block is empty: no payments are waiting</div></div></div></div>
     <div><div class="card" id="stats"></div></div>
     <div><div class="card"><div class="stat-title" style="text-align:center;margin-bottom:6px"><a href="#/blocks">Recent blocks</a></div><table class="list" id="recent-blocks"></table></div></div>
     <div><div class="card"><div class="stat-title" style="text-align:center;margin-bottom:6px">Recent transactions</div><table class="list" id="recent-txs"></table></div></div>
   </div>`;
+  $("#pace-tabs").onclick = e => { const b = e.target.closest("button"); if (b) { paceTab = b.dataset.tab; paintPace(); } };
   paintHome();
   timer = setInterval(async () => {
     if (route !== "home") return;
     try { await loadSummary(); paintHome(); } catch (x) { notice("The explorer does not answer. Is bitgem-explorer still running?", true); }
   }, 3000);
 }
+
+// Dollars for a GEM. There is no market price yet.
+const PRICE = 0;
 
 function paintHome() {
   const s = summary;
@@ -162,32 +166,21 @@ function paintHome() {
 
   const f = s.fees, typ = v => { const o = Math.ceil(v * s.typicalVSize); return o < 100000 ? `${num(o)} ors` : `${short(o)} GEM`; };
   $("#fees").innerHTML = `
-    <div class="priority"><span>No priority</span><span>Low priority</span><span>Medium priority</span><span>High priority</span></div>
-    <div class="fees4">${[f.none, f.low, f.medium, f.high].map(v => `<div><div class="v">${ratePill(v)}</div><div class="g">${typ(v)}</div></div>`).join("")}</div>
-    <div class="dim small" style="text-align:center;margin-top:10px">Below: the fee of a usual payment, ${num(s.typicalVSize)} vB</div>`;
+    <div class="priority"><span>No Priority</span><i></i><div><span>Low Priority</span><span>Medium Priority</span><span>High Priority</span></div></div>
+    <div class="fees4">${[f.none, f.low, f.medium, f.high].map((v, i) => `${i === 1 ? "<i></i>" : ""}<div><div class="v">${ratePill(v)}</div><div class="g" title="A usual payment of ${num(s.typicalVSize)} vB: ${typ(v)}. GEM has no market price yet.">$${(Math.ceil(v * s.typicalVSize) / COIN * PRICE).toFixed(2)}</div></div>`).join("")}</div>`;
 
-  const p = s.pace, part = Math.min(100, sinceTip / s.blockSeconds * 100);
-  const change = p.change * 100;
-  $("#pace").innerHTML = `
-    <div class="bar" title="Time since the last block, against ${s.blockSeconds / 60} minutes"><i style="width:${part.toFixed(1)}%"></i>${part >= 100 ? "" : `<b style="left:calc(${part.toFixed(1)}% - 4px)"></b>`}</div>
-    <div class="three">
-      <div><div class="v">~${(p.seconds / 60).toFixed(1)} minutes</div><div class="d">Average block time</div></div>
-      <div><div class="v ${change > 0.005 ? "good" : change < -0.005 ? "bad" : ""}">${change > 0.005 ? "▲" : change < -0.005 ? "▼" : ""} ${Math.abs(change).toFixed(2)} %</div><div class="d">Difficulty, ${p.blocks} blocks</div></div>
-      <div><div class="v">${short(s.reward)} GEM</div><div class="d">Block reward now</div></div>
-    </div>
-    <div class="dim small" style="text-align:center;margin-top:10px">The difficulty follows every block (LWMA) · ${fmtSpeed(s.speed)}</div>`;
+  paintPace();
 
   const m = s.mempool, used = m.limit ? Math.min(100, m.usage / m.limit * 100) : 0;
   $("#stats").innerHTML = `
     <div class="three" style="margin-top:0">
       <div><div class="stat-title">Minimum fee</div><div class="v" style="margin-top:6px">${ratePill(m.minimum)}</div></div>
-      <div><div class="stat-title">Memory usage</div><div class="mem-bar"><i style="width:${used.toFixed(1)}%"></i><span>${bytes(m.usage)} / ${bytes(m.limit)}</span></div></div>
+      <div><div class="stat-title">Memory Usage</div><div class="mem-bar"><i style="width:${used.toFixed(1)}%;background:${used > 80 ? "#dc3545" : used > 50 ? "#c98500" : "#1d9e75"}"></i><span>${megabytes(m.usage)} / ${megabytes(m.limit)}</span></div></div>
       <div><div class="stat-title">Unconfirmed</div><div class="v" style="margin-top:6px">${num(m.count)} <span class="unit">TXs</span></div></div>
     </div>
-    <div class="stat-title" style="text-align:center;margin:18px 0 4px">Incoming transactions</div>
-    <canvas id="incoming" height="230"></canvas>
-    <div class="dim small" style="text-align:center">New payments per second, the last hour</div>`;
-  drawIncoming($("#incoming"), s.history);
+    <div class="stat-title" style="text-align:center;margin:20px 0 6px">Incoming Transactions</div>
+    <canvas id="incoming" role="img" aria-label="Virtual bytes of new payments per second, up to two hours back"></canvas>`;
+  drawIncoming($("#incoming"), s.history, (s.blockVSize || 1000000) / s.blockSeconds);
 
   const nextSize = s.next.reduce((a, t) => a + t.v, 0);
   $("#next-info").textContent = s.next.length ? `· ${num(s.next.length)} transactions · ${bytes(nextSize)}` : "";
@@ -205,6 +198,36 @@ function paintHome() {
       : `<tr><td colspan="3" class="dim">No payments yet</td></tr>`);
 }
 
+let paceTab = "difficulty";
+function paintPace() {
+  const s = summary, halving = paceTab === "halving";
+  $("#pace-title").textContent = halving ? "Halving countdown" : "Difficulty adjustment";
+  document.querySelectorAll("#pace-tabs button").forEach(b => { const on = b.dataset.tab === paceTab; b.classList.toggle("on", on); b.setAttribute("aria-pressed", on); });
+  if (halving) {
+    const x = nextHalf(s.height), left = x.h - s.height, days = Math.round(left * s.blockSeconds / 86400), years = Math.floor(days / 365.25), rest = Math.floor(days - years * 365.25);
+    const part = 100 * (s.height - x.from) / (x.h - x.from), many = (n, w) => `${num(n)} ${w}${n === 1 ? "" : "s"}`;
+    $("#pace").innerHTML = `
+    <div class="bar" title="Blocks since the reward was ${gem(x.pay * 2, 2)} GEM"><i style="width:${part.toFixed(2)}%"></i><span>${part.toFixed(2)}%</span></div>
+    <div class="three">
+      <div><div class="v">${gem(x.pay, 2)} <span class="unit">GEM</span></div><div class="d">New reward</div></div>
+      <div><div class="v">${num(left)}</div><div class="d">Blocks remaining</div></div>
+      <div><div class="v">${new Date((s.tipTime + left * s.blockSeconds) * 1000).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}</div><div class="d">In ~${years ? many(years, "year") + ", " : ""}${many(rest, "day")}</div></div>
+    </div>
+    <div class="dim small" style="text-align:center;margin-top:10px">No sudden halving: the reward falls a little with every block, now ${gem(planAt(s.height).pay, 2)} GEM</div>`;
+    return;
+  }
+  const sinceTip = s.tipTime ? Math.max(0, now() - s.tipTime) : 0, p = s.pace, part = Math.min(100, sinceTip / s.blockSeconds * 100), change = p.change * 100;
+  const wait = Math.ceil((s.blockSeconds - sinceTip) / 60);
+  $("#pace").innerHTML = `
+    <div class="bar" title="Time since the last block, against ${s.blockSeconds / 60} minutes"><i style="width:${part.toFixed(1)}%"></i>${part >= 100 ? "" : `<b style="left:calc(${part.toFixed(1)}% - 4px)"></b>`}</div>
+    <div class="three">
+      <div><div class="v">~${(p.seconds / 60).toFixed(1)} minutes</div><div class="d">Average block time</div></div>
+      <div><div class="v ${change > 0.005 ? "good" : change < -0.005 ? "bad" : ""}">${change > 0.005 ? "▲" : change < -0.005 ? "▼" : ""} ${Math.abs(change).toFixed(2)} %</div><div class="d">Over the last ${p.blocks} blocks</div></div>
+      <div><div class="v">${wait > 0 ? `In ~${wait} minute${wait === 1 ? "" : "s"}` : "Any moment"}</div><div class="d">Next adjustment</div></div>
+    </div>
+    <div class="dim small" style="text-align:center;margin-top:10px">The difficulty follows every block (LWMA) · ${fmtSpeed(s.speed)}</div>`;
+}
+
 function fmtSpeed(h) {
   const u = [["H/s", 1], ["kH/s", 1e3], ["MH/s", 1e6], ["GH/s", 1e9], ["TH/s", 1e12]];
   let i = 0; while (i < u.length - 1 && h >= u[i + 1][1]) i++;
@@ -220,30 +243,71 @@ function sharp(canvas) {
   return { g, w, h };
 }
 
-function drawIncoming(canvas, history) {
-  canvas.style.height = "230px";
+const megabytes = b => b >= 1e6 ? Math.round(b / 1e6) + " MB" : bytes(b);
+
+// Where the pointer is on the chart, kept while the page draws it again with new numbers.
+let incomingAt = null;
+/** New payments in virtual bytes per second. What the blocks have room for is the white line. */
+function drawIncoming(canvas, history, room) {
+  canvas.style.height = innerWidth < 600 ? "240px" : "320px";
   const { g, w, h } = sharp(canvas);
-  const pts = history.slice(1);
-  const left = 44, bottom = 22, top = 10, max = Math.max(1, ...pts.map(p => p.i)) * 1.15;
-  g.font = "12px system-ui, sans-serif";
-  g.strokeStyle = "#2d3150"; g.fillStyle = "#6b7090"; g.setLineDash([2, 3]);
-  for (let k = 0; k <= 4; k++) {
-    const y = top + (h - top - bottom) * k / 4;
-    g.beginPath(); g.moveTo(left, y); g.lineTo(w, y); g.stroke();
-    g.fillText((max * (1 - k / 4)).toFixed(max < 4 ? 1 : 0), 4, y + 4);
+  const pts = history.map(p => ({ t: p.t, v: p.v ?? 0 }));
+  const left = 48, right = 10, bottom = 30, top = 14, until = pts.length ? pts[pts.length - 1].t : Math.floor(now());
+  const span = Math.min(7200, Math.max(1800, pts.length ? until - pts[0].t : 0)), from = until - span;
+  // The scale follows the payments; without any it shows the room in the blocks.
+  const peak = Math.max(0, ...pts.map(p => p.v)), want = peak ? Math.max(peak * 1.1, 10) : room * 1.2;
+  const rough = want / 6, ten = 10 ** Math.floor(Math.log10(rough)), step = [1, 2, 5, 10].map(n => n * ten).find(n => n >= rough), max = Math.ceil(want / step) * step;
+  const X = t => left + (w - left - right) * (t - from) / span, Y = v => top + (h - top - bottom) * (1 - v / max);
+  g.font = "12.5px system-ui, sans-serif";
+  g.lineWidth = 1;
+  g.setLineDash([1, 2]);
+  g.textAlign = "right";
+  for (let v = 0; v <= max + step / 2; v += step) {
+    const y = Math.round(Y(v)) + .5;
+    if (v) { g.strokeStyle = "#4a4f6e"; g.beginPath(); g.moveTo(left, y); g.lineTo(w - right, y); g.stroke(); }
+    g.fillStyle = "#6b7090"; g.fillText(num(v), left - 9, y + 4);
   }
   g.setLineDash([]);
-  if (pts.length < 2) { g.fillText("Collecting, a point every 10 seconds…", left + 10, h / 2); return; }
-  const t0 = pts[0].t, t1 = pts[pts.length - 1].t, span = Math.max(1, t1 - t0);
-  const X = t => left + (w - left - 6) * (t - t0) / span, Y = v => top + (h - top - bottom) * (1 - v / max);
-  g.beginPath();
-  pts.forEach((p, k) => k ? g.lineTo(X(p.t), Y(p.i)) : g.moveTo(X(p.t), Y(p.i)));
-  g.strokeStyle = "#2fc292"; g.lineWidth = 2; g.stroke();
-  g.fillStyle = "#6b7090";
-  for (const t of [t0, t0 + span / 2, t1]) {
-    const label = new Date(t * 1000).toLocaleTimeString("en-GB", span < 600 ? { hour: "2-digit", minute: "2-digit", second: "2-digit" } : { hour: "2-digit", minute: "2-digit" });
-    g.fillText(label, Math.min(w - g.measureText(label).width - 2, Math.max(left, X(t) - g.measureText(label).width / 2)), h - 5);
+  g.strokeStyle = "#6b7090";
+  g.beginPath(); g.moveTo(left, Math.round(Y(0)) + .5); g.lineTo(w - right, Math.round(Y(0)) + .5); g.stroke();
+  g.textAlign = "center";
+  const every = [300, 600, 900, 1800, 3600].find(n => (w - left) / (span / n) >= 58) || 3600;
+  // Whole quarters and hours of the clock on the wall.
+  const zone = new Date(until * 1000).getTimezoneOffset() * 60;
+  for (let t = Math.ceil((from - zone) / every) * every + zone; t <= until; t += every) {
+    const x = Math.round(X(t)) + .5, d = new Date(t * 1000);
+    g.beginPath(); g.moveTo(x, Y(0)); g.lineTo(x, Y(0) + 5); g.stroke();
+    const whole = d.getMinutes() === 0;
+    g.font = (whole ? "700 " : "") + "12.5px system-ui, sans-serif"; g.fillStyle = whole ? "#9aa0b8" : "#6b7090";
+    if (x > left + 14 && x < w - 16) g.fillText(d.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" }), x, h - 6);
   }
+  if (pts.length > 1) {
+    // Green while the blocks have room for it, then yellow, orange and red.
+    const line = g.createLinearGradient(0, Y(room * 2.4), 0, Y(0)), at = m => 1 - m / 2.4;
+    for (const [m, colour] of [[2.4, "#e91e63"], [2, "#e91e63"], [1.7, "#fb8c00"], [1.3, "#fdd835"], [1.02, "#fdd835"], [1, "#7cb342"], [0, "#7cb342"]]) line.addColorStop(at(m), colour);
+    g.beginPath(); pts.forEach((p, i) => i ? g.lineTo(X(p.t), Y(p.v)) : g.moveTo(X(p.t), Y(p.v)));
+    g.strokeStyle = line; g.lineWidth = 3; g.lineJoin = "round"; g.stroke();
+  }
+  if (room < max) { g.setLineDash([10, 5]); g.strokeStyle = "#fff"; g.lineWidth = 2; g.beginPath(); g.moveTo(left, Y(room)); g.lineTo(w - right, Y(room)); g.stroke(); g.setLineDash([]); }
+  const picture = g.getImageData(0, 0, canvas.width, canvas.height);
+  const point = () => {
+    g.putImageData(picture, 0, 0);
+    if (!incomingAt || !pts.length) return hideTip();
+    const r = canvas.getBoundingClientRect(), t = from + (incomingAt.x - r.left - left) / (w - left - right) * span;
+    if (t < from - span * .03 || t > until + span * .03) return hideTip();
+    const p = pts.reduce((a, b) => Math.abs(b.t - t) < Math.abs(a.t - t) ? b : a), colour = p.v <= room ? "#7cb342" : p.v <= room * 1.5 ? "#fdd835" : p.v <= room * 2 ? "#fb8c00" : "#e91e63";
+    g.setLineDash([4, 3]); g.strokeStyle = "#c8cbd9"; g.lineWidth = 1;
+    g.beginPath(); g.moveTo(Math.round(X(p.t)) + .5, top); g.lineTo(Math.round(X(p.t)) + .5, Y(0)); g.stroke(); g.setLineDash([]);
+    g.beginPath(); g.arc(X(p.t), Y(p.v), 5, 0, 7); g.fillStyle = colour; g.fill(); g.strokeStyle = "#1d1f31"; g.lineWidth = 2; g.stroke();
+    showTip({ clientX: 0, clientY: 0 }, `<b>${new Date(p.t * 1000).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" })}</b><div class="tip-row"><i style="background:${colour}"></i><span>${num(p.v)} <span class="unit">vB/s</span></span></div>`);
+    // Beside the line, on the side that has room, and inside the chart.
+    const x = r.left + X(p.t), wide = tipEl.offsetWidth;
+    tipEl.style.left = Math.max(4, x - wide - 14 > r.left ? x - wide - 14 : Math.min(innerWidth - wide - 4, x + 14)) + "px";
+    tipEl.style.top = r.top + top + "px";
+  };
+  canvas.onpointerdown = canvas.onpointermove = e => { incomingAt = { x: e.clientX }; point(); };
+  canvas.onpointerleave = canvas.onpointercancel = () => { incomingAt = null; point(); };
+  if (incomingAt) point();
 }
 
 // The next block as squares, one per payment, sized by its bytes and coloured by its fee: like mempool.space's view of a block.
@@ -336,6 +400,158 @@ async function validators() {
       <td class="r">${v.signed + v.missed ? (100 * v.signed / (v.signed + v.missed)).toFixed(0) + "%" : "New"}</td><td class="r">${v.active ? "Signing" : "Waiting"}</td></tr>`).join("")}
   </table></div>` : `<div class="dim" style="text-align:center">No validators yet</div>`}</div>
   <p class="dim small">Names are chosen by the validators themselves. The code beside a name is part of its id.</p>`;
+}
+
+/* ---------- Rewards ---------- */
+
+// The same whole number calculation as the node's: a block pays the coins that are left, divided by 606,624.
+const MOST = 44000000 * COIN, DIVISOR = 606624, POINT = 2016;
+let plan = null;
+function rewardPlan() {
+  if (plan) return plan;
+  const parts = [0.5, 0.75, 0.9, 0.99, 0.999], reached = [], points = [];
+  let left = MOST, h = 0, next = MOST * (1 - parts[0]);
+  while (left >= DIVISOR) {
+    const pay = Math.floor(left / DIVISOR);
+    if (h % POINT === 0) points.push({ h, mined: MOST - left, pay });
+    left -= pay;
+    h++;
+    if (left <= next) { reached.push({ part: parts[reached.length], h, mined: MOST - left, pay }); next = reached.length < parts.length ? MOST * (1 - parts[reached.length]) : -1; }
+  }
+  points.push({ h, mined: MOST - left, pay: 0 });
+  return plan = { points, reached, end: h, total: MOST - left };
+}
+function planAt(height) {
+  const p = rewardPlan().points[Math.floor(Math.min(height, rewardPlan().end) / POINT)];
+  let left = MOST - p.mined;
+  for (let h = p.h; h < height; h++) left -= Math.floor(left / DIVISOR);
+  return { mined: MOST - left, pay: Math.floor(left / DIVISOR) };
+}
+
+/** When the reward is half of what it was at the start, a quarter, and so on: the next of these after this height. */
+function nextHalf(height) {
+  const { points, end } = rewardPlan();
+  let from = 0;
+  for (let part = 2; ; part *= 2) {
+    const i = points.findIndex(p => MOST - p.mined <= MOST / part), p = points[(i < 0 ? points.length : i) - 1];
+    let left = MOST - p.mined, h = p.h;
+    while (h < end && left > MOST / part) { left -= Math.floor(left / DIVISOR); h++; }
+    if (h > height || h >= end) return { from, h, pay: Math.floor(left / DIVISOR) };
+    from = h;
+  }
+}
+
+let rewardYears = 30;
+async function rewards() {
+  await loadSummary();
+  const s = summary, p = rewardPlan(), here = planAt(s.height);
+  const [stake, real] = await Promise.all([api("validators").then(v => v.stake, () => null), api("holders").then(d => d.total, () => here.mined)]);
+  const time = h => s.tipTime + (h - s.height) * s.blockSeconds;
+  const month = h => new Date(time(h) * 1000).toLocaleDateString("en-US", { month: "short", year: "numeric" });
+  const year = h => new Date(time(h) * 1000).getFullYear();
+  const share = v => Math.floor(10000 * v / MOST) / 100, big = v => num(v / COIN);
+  const after = [1, 2, 4, 8, 12, 20, 30, 40, 60, 100].map(y => { const h = Math.round(y * 365.25 * 86400 / s.blockSeconds); return { h, ...planAt(h) }; });
+  view.innerHTML = `<div class="page-head"><h1>Rewards and supply</h1></div>
+  <div class="cards4">
+    <div class="card"><div class="d">Reward of a block now</div><div class="v">${gem(here.pay, 2)} <span class="unit">GEM</span></div><div class="d">${stake ? `${stake.minerreward.toFixed(2)} for the miner, ${(stake.blockreward - stake.minerreward).toFixed(2)} for validators` : ""}</div></div>
+    <div class="card"><div class="d">Mined so far</div><div class="v">${share(real).toFixed(2)}%</div><div class="d">${big(real)} of 44,000,000 GEM</div></div>
+    <div class="card"><div class="d">99% mined</div><div class="v">About ${year(p.reached[3].h)}</div><div class="d">Then ${gem(p.reached[3].pay, 2)} GEM a block</div></div>
+    <div class="card"><div class="d">Last new coin</div><div class="v">About ${year(p.end)}</div><div class="d">Block ${num(p.end)}</div></div>
+  </div>
+  <div class="ranges" id="ranges">${[[30, "30 years"], [60, "60 years"], [0, "To the last coin"]].map(([y, t]) => `<button data-years="${y}">${t}</button>`).join("")}</div>
+  <div class="card plot"><div class="legend"><span><i style="background:${MINED}"></i>Coins mined <span class="dim">of 44,000,000 GEM</span></span><span><i style="background:${PAY}"></i>Reward per block <span class="dim">of the first, ${gem(p.points[0].pay, 2)} GEM</span></span></div><canvas id="plot" role="img" aria-label="The coins mined and the reward of a block over the years. The tables below have the numbers."></canvas></div>
+  <div class="grid">
+    <div><div class="section"><h2>When it is mined</h2></div><div class="card"><table class="list"><tr><th>Mined</th><th>About</th><th class="r">Block</th><th class="r">Reward then</th></tr>
+      ${p.reached.map(r => `<tr><td>${+(r.part * 100).toFixed(1)}%</td><td>${month(r.h)}</td><td class="r">${num(r.h)}</td><td class="r">${gem(r.pay, 2)}</td></tr>`).join("")}
+      <tr><td>All</td><td>${month(p.end)}</td><td class="r">${num(p.end)}</td><td class="r">Fees only</td></tr></table></div></div>
+    <div><div class="section"><h2>Year by year</h2></div><div class="card"><table class="list"><tr><th>After</th><th class="r">Reward per block</th><th class="r">Coins mined</th><th class="r">Share</th></tr>
+      ${after.map((r, i) => `<tr><td>${[1, 2, 4, 8, 12, 20, 30, 40, 60, 100][i]} year${i ? "s" : ""}</td><td class="r">${short(r.pay)}</td><td class="r">${big(r.mined)}</td><td class="r">${share(r.mined).toFixed(2)}%</td></tr>`).join("")}</table></div></div>
+  </div>
+  <p class="dim small">There can never be more than 44,000,000 GEM. Every block pays the coins that are left divided by 606,624, so the reward falls a little with every block and never halves at once. The years are estimates: they expect a block every ${num(s.blockSeconds / 60)} minutes.${stake && !stake.started ? " Validators get 10% of each reward. Until final blocks start, that part is not created, so fewer coins exist than shown here." : ""}</p>`;
+  const paint = () => {
+    if (route !== "rewards" || !$("#plot")) return;
+    document.querySelectorAll("#ranges button").forEach(b => { const on = +b.dataset.years === rewardYears; b.classList.toggle("on", on); b.setAttribute("aria-pressed", on); });
+    const last = rewardYears ? Math.min(p.end, s.height + rewardYears * 365.25 * 86400 / s.blockSeconds) : p.end;
+    const pts = p.points.filter(q => q.h <= last), now = { h: s.height, ...here };
+    plotRewards($("#plot"), p.points.filter(q => q.h <= last), last, { h: s.height, ...here }, time, p.reached.filter(r => r.h <= last && r.part <= 0.99));
+  };
+  $("#ranges").onclick = e => { const b = e.target.closest("button"); if (b) { rewardYears = +b.dataset.years; paint(); } };
+  window.onresize = paint;
+  paint();
+}
+
+// Both lines are parts of a whole, so that they share one scale: the reward follows from the coins that are left.
+const MINED = "#1d9e75", PAY = "#c98500";
+function plotRewards(canvas, pts, last, now, time, marks) {
+  const narrow = innerWidth < 600, first = Math.floor(MOST / DIVISOR);
+  canvas.style.height = narrow ? "280px" : "400px";
+  const { g, w, h } = sharp(canvas), left = 44, right = 14, top = 18, bottom = 26;
+  const X = b => left + (w - left - right) * b / last, Y = v => top + (h - top - bottom) * (1 - v);
+  const mined = q => q.mined / MOST, pay = q => q.pay / first, yearOf = b => new Date(time(b) * 1000).getFullYear();
+  g.font = "12px system-ui, sans-serif";
+  g.lineWidth = 1;
+  for (const v of [0, .25, .5, .75, 1]) {
+    g.strokeStyle = "#2d3150"; g.fillStyle = "#9aa0b8"; g.textAlign = "right";
+    g.beginPath(); g.moveTo(left, Math.round(Y(v)) + .5); g.lineTo(w - right, Math.round(Y(v)) + .5); g.stroke();
+    g.fillText(v * 100 + "%", left - 8, Y(v) + 4);
+  }
+  const start = yearOf(0) + 1, end = yearOf(last), step = [5, 10, 25, 50].find(n => (end - start) / n <= Math.max(3, w / 90)) || 50;
+  g.textAlign = "center";
+  for (let y = Math.ceil(start / step) * step; y <= end; y += step) {
+    const x = X(now.h + (Date.UTC(y, 0, 1) / 1000 - time(now.h)) / (time(1) - time(0)));
+    if (x > left + 12 && x < w - 16) g.fillText(y, x, h - 6);
+  }
+  const dot = (b, v, colour, r) => { g.beginPath(); g.arc(X(b), Y(v), r, 0, 7); g.fillStyle = colour; g.fill(); g.strokeStyle = "#1d1f31"; g.lineWidth = 2; g.stroke(); };
+  const say = (text, b, v, dx, dy) => { g.fillStyle = "#fff"; g.textAlign = "left"; g.fillText(text, X(b) + dx, Y(v) + dy); };
+  for (const [value, colour] of [[pay, PAY], [mined, MINED]]) {
+    g.beginPath(); pts.forEach((q, i) => i ? g.lineTo(X(q.h), Y(value(q))) : g.moveTo(X(q.h), Y(value(q))));
+    g.strokeStyle = colour; g.lineWidth = 2; g.lineJoin = "round"; g.stroke();
+  }
+  dot(now.h, pay(now), PAY, 5); say(`Now ${gem(now.pay, 2)} GEM`, now.h, pay(now), 12, 1);
+  dot(now.h, mined(now), MINED, 5);
+  // Only the marks that have room for their words.
+  let edge = -1e9;
+  for (const m of marks) {
+    if (X(m.h) - edge < (narrow ? 88 : 60) || X(m.h) > w - right - 80) continue;
+    edge = X(m.h);
+    dot(m.h, pay(m), PAY, 5); dot(m.h, mined(m), MINED, 5);
+    if (m.part === .5) say(`50% in ${yearOf(m.h)}, ${gem(m.pay, 2)} GEM`, m.h, .5, 14, 4);
+    else { say(`${+(m.part * 100).toFixed(1)}% in ${yearOf(m.h)}`, m.h, mined(m), 6, 20); say(`${gem(m.pay, 2)} GEM`, m.h, pay(m), 6, -10); }
+  }
+  const picture = g.getImageData(0, 0, canvas.width, canvas.height);
+  const clear = () => { g.putImageData(picture, 0, 0); hideTip(); };
+  canvas.onpointerleave = clear;
+  canvas.onpointerdown = canvas.onpointermove = e => {
+    const x = e.clientX - canvas.getBoundingClientRect().left;
+    clear();
+    if (x < left || x > w - right) return;
+    const b = Math.round(last * (x - left) / (w - left - right)), q = { h: b, ...planAt(b) };
+    g.beginPath(); g.moveTo(X(b), top); g.lineTo(X(b), h - bottom); g.strokeStyle = "#6b7090"; g.lineWidth = 1; g.stroke();
+    dot(b, pay(q), PAY, 5); dot(b, mined(q), MINED, 5);
+    showTip(e, `<b>${new Date(time(b) * 1000).toLocaleDateString("en-US", { month: "long", year: "numeric" })}</b><br>${short(q.pay)} GEM per block<br>${num(q.mined / COIN)} GEM mined, ${(Math.floor(10000 * q.mined / MOST) / 100).toFixed(2)}%<br><span class="dim">Block ${num(b)}</span>`);
+  };
+}
+
+/* ---------- Holders ---------- */
+
+async function holders() {
+  if (!summary) await loadSummary();
+  const d = await api("holders"), part = v => d.total ? 100 * v / d.total : 0;
+  const kinds = { stake: "Locked stake", vault: "Vault" };
+  view.innerHTML = `<div class="page-head"><h1>Holders</h1></div>
+  <div class="cards4 cards5">
+    <div class="card"><div class="d">Mined so far</div><div class="v">${num(d.total / COIN)} <span class="unit">GEM</span></div><div class="d">${(Math.floor(10000 * d.total / MOST) / 100).toFixed(2)}% of the max supply</div></div>
+    <div class="card"><div class="d">Max supply</div><div class="v">${num(MOST / COIN)} <span class="unit">GEM</span></div><div class="d">Never more</div></div>
+    <div class="card"><div class="d">Addresses with GEM</div><div class="v">${num(d.count)}</div></div>
+    <div class="card"><div class="d">In the 10 largest</div><div class="v">${part(d.top10).toFixed(1)}%</div></div>
+    <div class="card"><div class="d">Locked in stakes</div><div class="v">${num(d.staked / COIN)} <span class="unit">GEM</span></div></div>
+  </div>
+  <div class="section"><h2>${d.count > d.list.length ? `The ${d.list.length} largest` : "All addresses"}</h2><span class="dim small">At block ${num(d.height)}</span></div>
+  <div class="card"><table class="list holders"><tr><th class="n">#</th><th>Address</th><th class="r b">Balance</th><th class="r s">Share</th></tr>
+    ${d.list.map((h, i) => `<tr><td class="n dim">${i + 1}</td><td><a class="mono small" href="#/address/${esc(h.address)}" title="${esc(h.address)}">${cut(h.address, 10, 6)}</a>${kinds[h.kind] ? ` <span class="badge">${kinds[h.kind]}</span>` : ""}</td>
+      <td class="r b">${gem(h.balance, 2)}</td><td class="r s">${part(h.balance).toFixed(2)}%<div class="part"><i style="width:${part(h.balance)}%"></i></div></td></tr>`).join("")}
+  </table></div>
+  <p class="dim small">An address is not a person: one person can have many addresses, and a pool or an exchange holds coins of many people. GEM in contract accounts are not in this list.</p>`;
 }
 
 /* ---------- Block ---------- */

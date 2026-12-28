@@ -45,6 +45,9 @@ public sealed class TxInfo
     public double Rate => VSize == 0 ? 0 : (double)Fee / VSize;
 }
 
+/// <summary>An address that has GEM now. Kind as in <see cref="TxOut.Kind"/>.</summary>
+public sealed record Holder(string Address, long Balance, string Kind, int Txs);
+
 public sealed class AddressInfo
 {
     public long Received, Sent;
@@ -78,6 +81,21 @@ public sealed class ChainIndex
     {
         lock (_lock) return _addresses.TryGetValue(address, out var a) ? (a.Received, a.Sent, [.. a.Txs.AsEnumerable().Reverse().Select(id => _txs[id])]) : null;
     }
+    private (string Tip, List<Holder> List) _holders = ("", []);
+    /// <summary>Every address that has GEM, the largest balance first. GEM in contract accounts are not coins of an address and are not here.</summary>
+    public List<Holder> Holders()
+    {
+        lock (_lock)
+        {
+            var tip = _blocks.Count == 0 ? "" : _blocks[^1].Hash;
+            if (_holders.Tip != tip)
+                _holders = (tip, [.. _addresses.Where(a => a.Value.Received > a.Value.Sent && !a.Key.StartsWith("0x"))
+                    .Select(a => new Holder(a.Key, a.Value.Received - a.Value.Sent, _txs[a.Value.Txs[0]].Outs.FirstOrDefault(o => o.Address == a.Key)?.Kind ?? "gem", a.Value.Txs.Count))
+                    .OrderByDescending(h => h.Balance).ThenBy(h => h.Address, StringComparer.Ordinal)]);
+            return _holders.List;
+        }
+    }
+
     /// <summary>For a phone wallet: the unspent outputs of these addresses, and their transactions, newest first.</summary>
     public (List<(TxInfo Tx, int N)> Coins, List<TxInfo> Txs, List<string> Used) Wallet(IEnumerable<string> addresses)
     {

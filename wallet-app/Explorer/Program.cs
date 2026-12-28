@@ -177,6 +177,19 @@ namespace Bitgem.Explorer
                     txs = (info?.Txs ?? []).Take(50).Select(t => Tx(x, t)),
                 });
             });
+            app.MapGet("/api/holders", () =>
+            {
+                var all = x.Index.Holders();
+                return Ok(new
+                {
+                    height = x.Index.Height,
+                    count = all.Count,
+                    total = all.Sum(h => h.Balance),
+                    staked = all.Where(h => h.Kind == "stake").Sum(h => h.Balance),
+                    top10 = all.Take(10).Sum(h => h.Balance),
+                    list = all.Take(100).Select(h => new { address = h.Address, balance = h.Balance, kind = h.Kind, txs = h.Txs }),
+                });
+            });
             app.MapGet("/api/account/{account}", async (string account) =>
             {
                 account = account.Trim().ToLowerInvariant();
@@ -391,7 +404,8 @@ namespace Bitgem.Explorer
                 blocks = x.Index.Newest(8).Select(b => BlockRow(x, b)),
                 // For the picture of the next block: the transactions in it, by size and fee.
                 next = NextBlock(x, mempool),
-                history = x.History.Select(h => new { t = h.Time, n = h.Count, i = Math.Round(h.Incoming, 2) }),
+                // The last two hours, a point for every half minute.
+                history = x.History.Skip(1).GroupBy(h => h.Time / 30).Select(g => new { t = g.Key * 30, n = g.Last().Count, i = Math.Round(g.Average(h => h.Incoming), 2), v = Math.Round(g.Average(h => h.IncomingVSize), 1) }),
                 recent,
             };
         }

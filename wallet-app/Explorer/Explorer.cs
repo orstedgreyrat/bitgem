@@ -13,8 +13,8 @@ public sealed record Waiting(string Id, int VSize, long Fee, long Time, double R
 /// <summary>One of the next blocks as the mempool would fill them, by fee.</summary>
 public sealed record Projected(int Txs, int VSize, long Fees, double MinRate, double MedianRate, double MaxRate);
 
-/// <summary>One point of the mempool history, every 10 seconds.</summary>
-public sealed record Sample(long Time, int Count, long VSize, double Incoming);
+/// <summary>One point of the mempool history, every 10 seconds. What came in since the point before, per second: payments and virtual bytes.</summary>
+public sealed record Sample(long Time, int Count, long VSize, double Incoming, double IncomingVSize);
 
 /// <summary>Follows the node: the chain index, the mempool and the network figures.</summary>
 public sealed class Explorer(Node node, Network net) : IDisposable
@@ -182,7 +182,10 @@ public sealed class Explorer(Node node, Network net) : IDisposable
         var projected = Project(list, BlockVSize);
         lock (_lock)
         {
-            int fresh = list.Count(w => _seen.Add(w.Id));
+            bool first = _history.Count == 0; // what waits when this starts did not just come in
+            var added = list.Where(w => _seen.Add(w.Id)).ToList();
+            int fresh = first ? 0 : added.Count;
+            long freshVSize = first ? 0 : added.Sum(w => (long)w.VSize);
             if (_seen.Count > 100_000) { _seen.Clear(); foreach (var w in list) _seen.Add(w.Id); }
             _mempool = list;
             if (_values.Count > 50) foreach (var id in _values.Keys.Where(k => !list.Any(w => w.Id == k)).ToList()) _values.Remove(id);
@@ -191,14 +194,16 @@ public sealed class Explorer(Node node, Network net) : IDisposable
             {
                 var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
                 var since = _history.Count == 0 ? 10 : Math.Max(1, now - _history[^1].Time);
-                _history.Add(new(now, list.Count, list.Sum(w => (long)w.VSize), _history.Count == 0 ? 0 : (double)_pendingNew / since));
-                _pendingNew = 0;
-                if (_history.Count > 360) _history.RemoveAt(0);
+                _history.Add(new(now, list.Count, list.Sum(w => (long)w.VSize), _history.Count == 0 ? 0 : (double)_pendingNew / since, _history.Count == 0 ? 0 : (double)_pendingVSize / since));
+                (_pendingNew, _pendingVSize) = (0, 0);
+                if (_history.Count > 720) _history.RemoveAt(0); // two hours
             }
             _pendingNew += fresh;
+            _pendingVSize += freshVSize;
         }
     }
     private int _pendingNew;
+    private long _pendingVSize;
 
     /// <summary>Fills the next blocks with the waiting transactions, the best paying first, as a miner would.</summary>
     public static List<Projected> Project(List<Waiting> waiting, int blockVSize, int blocks = 8)

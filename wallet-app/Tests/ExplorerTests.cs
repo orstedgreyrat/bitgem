@@ -444,6 +444,11 @@ public static class ExplorerTests
             await explorer.RefreshAsync();
             var waiting = explorer.Mempool.ToDictionary(m => m.Id);
             Check("both payments wait in the mempool", waiting.ContainsKey(paid) && waiting.ContainsKey(fast));
+            await explorer.RefreshAsync();
+            var came = explorer.History[^1];
+            Check($"the chart shows their size as it came in: {came.IncomingVSize:0} vB/s", came.IncomingVSize > 0 && came.IncomingVSize <= waiting.Values.Sum(m => m.VSize) && came.Incoming > 0);
+            await explorer.RefreshAsync();
+            Check("and nothing when nothing came", explorer.History[^1].IncomingVSize == 0);
             Check($"the fee rate is read in ors: {waiting[paid].Rate:0.##} and {waiting[fast].Rate:0.##} ors/vB", Math.Abs(waiting[paid].Rate - 10) < 0.5 && Math.Abs(waiting[fast].Rate - 50) < 1.5);
             var next = explorer.Upcoming;
             Check("the next block takes both, the better fee first", next.Count == 1 && next[0].Txs == 2 && next[0].MaxRate > 45 && next[0].MinRate < 11);
