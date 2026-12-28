@@ -1982,9 +1982,10 @@ void FinalityBegin(gemfinal::Ledger& ledger, const CBlock& block, const CBlockIn
 void FinalityKeep(const CBlockIndex* pindex, gemfinal::Ledger ledger) EXCLUSIVE_LOCKS_REQUIRED(::cs_main)
 {
     g_finality.after.insert_or_assign(pindex->GetBlockHash(), std::pair{pindex->nHeight, std::move(ledger)});
-    int newest = 0;
-    for (const auto& [hash, s] : g_finality.after) newest = std::max(newest, s.first);
-    std::erase_if(g_finality.after, [&](const auto& e) { return e.second.first <= newest - FINALITY_KEEP; });
+    // Around this block, not around the highest one: when more blocks than are kept are taken back, the
+    // states of the blocks that left must not push out the one that is needed now.
+    const int height{pindex->nHeight};
+    std::erase_if(g_finality.after, [height](const auto& e) { return e.second.first <= height - FINALITY_KEEP || e.second.first >= height + FINALITY_KEEP; });
 }
 
 /** The ledger after a block, replayed from disk when it is not kept. */
