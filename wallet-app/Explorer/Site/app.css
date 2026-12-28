@@ -188,6 +188,8 @@ table.list .r { text-align: right; }
 @media (max-width: 1220px) { nav a { padding: 0 14px; } nav a span { display: none; } }
 .legend { display: flex; flex-wrap: wrap; gap: 6px 26px; font-size: 14.5px; }
 .legend i { display: inline-block; width: 16px; height: 3px; border-radius: 2px; margin-right: 8px; vertical-align: middle; }
+.legend i[style^="color"] { background: currentColor; }
+.legend i.dash { background: repeating-linear-gradient(90deg, currentColor 0 6px, transparent 6px 10px); }
 
 /* Holders */
 .holders .n { width: 44px; } .holders .b { width: 24%; } .holders .s { width: 17%; }

@@ -207,13 +207,13 @@ function paintPace() {
     const x = nextHalf(s.height), left = x.h - s.height, days = Math.round(left * s.blockSeconds / 86400), years = Math.floor(days / 365.25), rest = Math.floor(days - years * 365.25);
     const part = 100 * (s.height - x.from) / (x.h - x.from), many = (n, w) => `${num(n)} ${w}${n === 1 ? "" : "s"}`;
     $("#pace").innerHTML = `
-    <div class="bar" title="Blocks since the reward was ${gem(x.pay * 2, 2)} GEM"><i style="width:${part.toFixed(2)}%"></i><span>${part.toFixed(2)}%</span></div>
+    <div class="bar" title="Blocks since the reward was ${gem(minerPart(x.pay) * 2, 2)} GEM"><i style="width:${part.toFixed(2)}%"></i><span>${part.toFixed(2)}%</span></div>
     <div class="three">
-      <div><div class="v">${gem(x.pay, 2)} <span class="unit">GEM</span></div><div class="d">New reward</div></div>
+      <div><div class="v">${gem(minerPart(x.pay), 2)} <span class="unit">GEM</span></div><div class="d">New reward</div></div>
       <div><div class="v">${num(left)}</div><div class="d">Blocks remaining</div></div>
       <div><div class="v">${new Date((s.tipTime + left * s.blockSeconds) * 1000).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}</div><div class="d">In ~${years ? many(years, "year") + ", " : ""}${many(rest, "day")}</div></div>
     </div>
-    <div class="dim small" style="text-align:center;margin-top:10px">No sudden halving: the reward falls a little with every block, now ${gem(planAt(s.height).pay, 2)} GEM</div>`;
+    <div class="dim small" style="text-align:center;margin-top:10px">No sudden halving: the reward falls a little with every block, now ${gem(minerPart(planAt(s.height).pay), 2)} GEM to the miner</div>`;
     return;
   }
   const sinceTip = s.tipTime ? Math.max(0, now() - s.tipTime) : 0, p = s.pace, part = Math.min(100, sinceTip / s.blockSeconds * 100), change = p.change * 100;
@@ -421,6 +421,8 @@ function rewardPlan() {
   points.push({ h, mined: MOST - left, pay: 0 });
   return plan = { points, reached, end: h, total: MOST - left };
 }
+/** What the miner gets of a reward. The other 10% is for validators, and is only created once final blocks have started. */
+const minerPart = pay => pay - Math.floor(pay / 10);
 function planAt(height) {
   const p = rewardPlan().points[Math.floor(Math.min(height, rewardPlan().end) / POINT)];
   let left = MOST - p.mined;
@@ -453,41 +455,42 @@ async function rewards() {
   const after = [1, 2, 4, 8, 12, 20, 30, 40, 60, 100].map(y => { const h = Math.round(y * 365.25 * 86400 / s.blockSeconds); return { h, ...planAt(h) }; });
   view.innerHTML = `<div class="page-head"><h1>Rewards and supply</h1></div>
   <div class="cards4">
-    <div class="card"><div class="d">Reward of a block now</div><div class="v">${gem(here.pay, 2)} <span class="unit">GEM</span></div><div class="d">${stake ? `${stake.minerreward.toFixed(2)} for the miner, ${(stake.blockreward - stake.minerreward).toFixed(2)} for validators` : ""}</div></div>
+    <div class="card"><div class="d">Reward of a block now</div><div class="v">${gem(minerPart(here.pay), 2)} <span class="unit">GEM</span></div><div class="d">${stake && !stake.started ? `For the miner. Validators: 0 until ${num(stake.starttickets)} tickets` : `For the miner, and ${gem(here.pay / 10, 2)} for validators`}</div></div>
     <div class="card"><div class="d">Mined so far</div><div class="v">${share(real).toFixed(2)}%</div><div class="d">${big(real)} of 44,000,000 GEM</div></div>
-    <div class="card"><div class="d">99% mined</div><div class="v">About ${year(p.reached[3].h)}</div><div class="d">Then ${gem(p.reached[3].pay, 2)} GEM a block</div></div>
+    <div class="card"><div class="d">99% mined</div><div class="v">About ${year(p.reached[3].h)}</div><div class="d">Then ${gem(minerPart(p.reached[3].pay), 2)} GEM a block</div></div>
     <div class="card"><div class="d">Last new coin</div><div class="v">About ${year(p.end)}</div><div class="d">Block ${num(p.end)}</div></div>
   </div>
   <div class="ranges" id="ranges">${[[30, "30 years"], [60, "60 years"], [0, "To the last coin"]].map(([y, t]) => `<button data-years="${y}">${t}</button>`).join("")}</div>
-  <div class="card plot"><div class="legend"><span><i style="background:${MINED}"></i>Coins mined <span class="dim">of 44,000,000 GEM</span></span><span><i style="background:${PAY}"></i>Reward per block <span class="dim">of the first, ${gem(p.points[0].pay, 2)} GEM</span></span></div><canvas id="plot" role="img" aria-label="The coins mined and the reward of a block over the years. The tables below have the numbers."></canvas></div>
+  <div class="card plot"><div class="legend"><span><i style="background:${MINED}"></i>Coins mined <span class="dim">of 44,000,000 GEM</span></span><span><i style="background:${PAY}"></i>Reward per block for the miner <span class="dim">of the first, ${gem(minerPart(p.points[0].pay), 2)} GEM</span></span><span><i class="${stake && !stake.started ? "dash" : ""}" style="color:${VALID}"></i>For validators <span class="dim">${stake && !stake.started ? `0 now, from ${num(stake.starttickets)} tickets on (now ${num(stake.tickets)})` : "a ninth of the miner's"}</span></span></div><canvas id="plot" role="img" aria-label="The coins mined, the reward of a block and the part of it for validators over the years. The tables below have the numbers."></canvas></div>
   <div class="grid">
-    <div><div class="section"><h2>When it is mined</h2></div><div class="card"><table class="list"><tr><th>Mined</th><th>About</th><th class="r">Block</th><th class="r">Reward then</th></tr>
-      ${p.reached.map(r => `<tr><td>${+(r.part * 100).toFixed(1)}%</td><td>${month(r.h)}</td><td class="r">${num(r.h)}</td><td class="r">${gem(r.pay, 2)}</td></tr>`).join("")}
+    <div><div class="section"><h2>When it is mined</h2></div><div class="card"><table class="list"><tr><th>Mined</th><th>About</th><th class="r">Block</th><th class="r">Miner reward</th></tr>
+      ${p.reached.map(r => `<tr><td>${+(r.part * 100).toFixed(1)}%</td><td>${month(r.h)}</td><td class="r">${num(r.h)}</td><td class="r">${gem(minerPart(r.pay), 2)}</td></tr>`).join("")}
       <tr><td>All</td><td>${month(p.end)}</td><td class="r">${num(p.end)}</td><td class="r">Fees only</td></tr></table></div></div>
-    <div><div class="section"><h2>Year by year</h2></div><div class="card"><table class="list"><tr><th>After</th><th class="r">Reward per block</th><th class="r">Coins mined</th><th class="r">Share</th></tr>
-      ${after.map((r, i) => `<tr><td>${[1, 2, 4, 8, 12, 20, 30, 40, 60, 100][i]} year${i ? "s" : ""}</td><td class="r">${short(r.pay)}</td><td class="r">${big(r.mined)}</td><td class="r">${share(r.mined).toFixed(2)}%</td></tr>`).join("")}</table></div></div>
+    <div><div class="section"><h2>Year by year</h2></div><div class="card"><table class="list"><tr><th>After</th><th class="r">Miner reward</th><th class="r">Coins mined</th><th class="r">Share</th></tr>
+      ${after.map((r, i) => `<tr><td>${[1, 2, 4, 8, 12, 20, 30, 40, 60, 100][i]} year${i ? "s" : ""}</td><td class="r">${short(minerPart(r.pay))}</td><td class="r">${big(r.mined)}</td><td class="r">${share(r.mined).toFixed(2)}%</td></tr>`).join("")}</table></div></div>
   </div>
-  <p class="dim small">There can never be more than 44,000,000 GEM. Every block pays the coins that are left divided by 606,624, so the reward falls a little with every block and never halves at once. The years are estimates: they expect a block every ${num(s.blockSeconds / 60)} minutes.${stake && !stake.started ? " Validators get 10% of each reward. Until final blocks start, that part is not created, so fewer coins exist than shown here." : ""}</p>`;
+  <p class="dim small">There can never be more than 44,000,000 GEM. The reward of a block is the coins that are left divided by 606,624: 90% for the miner and 10% for validators. It falls a little with every block and never halves at once. The years are estimates: they expect a block every ${num(s.blockSeconds / 60)} minutes.${stake && !stake.started ? " Until final blocks start, the part of the validators is not created, so fewer coins exist than the plan shows." : ""}</p>`;
   const paint = () => {
     if (route !== "rewards" || !$("#plot")) return;
     document.querySelectorAll("#ranges button").forEach(b => { const on = +b.dataset.years === rewardYears; b.classList.toggle("on", on); b.setAttribute("aria-pressed", on); });
     const last = rewardYears ? Math.min(p.end, s.height + rewardYears * 365.25 * 86400 / s.blockSeconds) : p.end;
     const pts = p.points.filter(q => q.h <= last), now = { h: s.height, ...here };
-    plotRewards($("#plot"), p.points.filter(q => q.h <= last), last, { h: s.height, ...here }, time, p.reached.filter(r => r.h <= last && r.part <= 0.99));
+    plotRewards($("#plot"), p.points.filter(q => q.h <= last), last, { h: s.height, ...here }, time, p.reached.filter(r => r.h <= last && r.part <= 0.99), !stake || stake.started);
   };
   $("#ranges").onclick = e => { const b = e.target.closest("button"); if (b) { rewardYears = +b.dataset.years; paint(); } };
   window.onresize = paint;
   paint();
 }
 
-// Both lines are parts of a whole, so that they share one scale: the reward follows from the coins that are left.
-const MINED = "#1d9e75", PAY = "#c98500";
-function plotRewards(canvas, pts, last, now, time, marks) {
-  const narrow = innerWidth < 600, first = Math.floor(MOST / DIVISOR);
+// All lines are parts of a whole, so that they share one scale: the reward follows from the coins that are left.
+const MINED = "#1d9e75", PAY = "#c98500", VALID = "#8b7cf0";
+/** The line of the validators is dashed as long as their part is not created. */
+function plotRewards(canvas, pts, last, now, time, marks, started) {
+  const narrow = innerWidth < 600, first = minerPart(Math.floor(MOST / DIVISOR));
   canvas.style.height = narrow ? "280px" : "400px";
   const { g, w, h } = sharp(canvas), left = 44, right = 14, top = 18, bottom = 26;
   const X = b => left + (w - left - right) * b / last, Y = v => top + (h - top - bottom) * (1 - v);
-  const mined = q => q.mined / MOST, pay = q => q.pay / first, yearOf = b => new Date(time(b) * 1000).getFullYear();
+  const mined = q => q.mined / MOST, pay = q => minerPart(q.pay) / first, valid = q => q.pay / 10 / first, yearOf = b => new Date(time(b) * 1000).getFullYear();
   g.font = "12px system-ui, sans-serif";
   g.lineWidth = 1;
   for (const v of [0, .25, .5, .75, 1]) {
@@ -503,11 +506,14 @@ function plotRewards(canvas, pts, last, now, time, marks) {
   }
   const dot = (b, v, colour, r) => { g.beginPath(); g.arc(X(b), Y(v), r, 0, 7); g.fillStyle = colour; g.fill(); g.strokeStyle = "#1d1f31"; g.lineWidth = 2; g.stroke(); };
   const say = (text, b, v, dx, dy) => { g.fillStyle = "#fff"; g.textAlign = "left"; g.fillText(text, X(b) + dx, Y(v) + dy); };
-  for (const [value, colour] of [[pay, PAY], [mined, MINED]]) {
+  for (const [value, colour] of [[valid, VALID], [pay, PAY], [mined, MINED]]) {
     g.beginPath(); pts.forEach((q, i) => i ? g.lineTo(X(q.h), Y(value(q))) : g.moveTo(X(q.h), Y(value(q))));
+    g.setLineDash(value === valid && !started ? [7, 5] : []);
     g.strokeStyle = colour; g.lineWidth = 2; g.lineJoin = "round"; g.stroke();
   }
-  dot(now.h, pay(now), PAY, 5); say(`Now ${gem(now.pay, 2)} GEM`, now.h, pay(now), 12, 1);
+  g.setLineDash([]);
+  dot(now.h, valid(now), VALID, 5);
+  dot(now.h, pay(now), PAY, 5); say(`Now ${gem(minerPart(now.pay), 2)} GEM`, now.h, pay(now), 12, 1);
   dot(now.h, mined(now), MINED, 5);
   // Only the marks that have room for their words.
   let edge = -1e9;
@@ -515,8 +521,10 @@ function plotRewards(canvas, pts, last, now, time, marks) {
     if (X(m.h) - edge < (narrow ? 88 : 60) || X(m.h) > w - right - 80) continue;
     edge = X(m.h);
     dot(m.h, pay(m), PAY, 5); dot(m.h, mined(m), MINED, 5);
-    if (m.part === .5) say(`50% in ${yearOf(m.h)}, ${gem(m.pay, 2)} GEM`, m.h, .5, 14, 4);
-    else { say(`${+(m.part * 100).toFixed(1)}% in ${yearOf(m.h)}`, m.h, mined(m), 6, 20); say(`${gem(m.pay, 2)} GEM`, m.h, pay(m), 6, -10); }
+    // Later the line of the validators is too close to the bottom for words.
+    if (m.part <= .75) { dot(m.h, valid(m), VALID, 5); say(`${gem(m.pay / 10, 2)} GEM${m.part === .5 && !narrow ? " for validators" : ""}`, m.h, valid(m), 6, -10); }
+    if (m.part === .5) say(`50% in ${yearOf(m.h)}, ${gem(minerPart(m.pay), 2)} GEM`, m.h, .5, 14, 4);
+    else { say(`${+(m.part * 100).toFixed(1)}% in ${yearOf(m.h)}`, m.h, mined(m), 6, 20); say(`${gem(minerPart(m.pay), 2)} GEM`, m.h, pay(m), 6, -10); }
   }
   const picture = g.getImageData(0, 0, canvas.width, canvas.height);
   const clear = () => { g.putImageData(picture, 0, 0); hideTip(); };
@@ -527,8 +535,8 @@ function plotRewards(canvas, pts, last, now, time, marks) {
     if (x < left || x > w - right) return;
     const b = Math.round(last * (x - left) / (w - left - right)), q = { h: b, ...planAt(b) };
     g.beginPath(); g.moveTo(X(b), top); g.lineTo(X(b), h - bottom); g.strokeStyle = "#6b7090"; g.lineWidth = 1; g.stroke();
-    dot(b, pay(q), PAY, 5); dot(b, mined(q), MINED, 5);
-    showTip(e, `<b>${new Date(time(b) * 1000).toLocaleDateString("en-US", { month: "long", year: "numeric" })}</b><br>${short(q.pay)} GEM per block<br>${num(q.mined / COIN)} GEM mined, ${(Math.floor(10000 * q.mined / MOST) / 100).toFixed(2)}%<br><span class="dim">Block ${num(b)}</span>`);
+    dot(b, valid(q), VALID, 5); dot(b, pay(q), PAY, 5); dot(b, mined(q), MINED, 5);
+    showTip(e, `<b>${new Date(time(b) * 1000).toLocaleDateString("en-US", { month: "long", year: "numeric" })}</b><br>${short(minerPart(q.pay))} GEM per block for the miner<br>${short(q.pay / 10)} GEM for validators${started ? "" : ", once they are active"}<br>${num(q.mined / COIN)} GEM mined, ${(Math.floor(10000 * q.mined / MOST) / 100).toFixed(2)}%<br><span class="dim">Block ${num(b)}</span>`);
   };
 }
 
