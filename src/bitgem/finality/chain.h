@@ -73,6 +73,19 @@ std::vector<unsigned char> SealRecord(int height, const uint256& block_hash, std
 std::vector<unsigned char> DoubleSealRecord(int height, std::span<const unsigned char> validator_key, const uint256& hash_a,
                                             std::span<const unsigned char> sig_a, const uint256& hash_b, std::span<const unsigned char> sig_b);
 
+/** A validly-signed seal found in a block: the checkpoint it vouches (height + block) and the validator. */
+struct SealInfo {
+    int height;
+    uint256 block_hash;
+    std::vector<unsigned char> validator_key;
+};
+/** Every seal in `block` whose signature verifies, for any checkpoint height. Reads block bodies only (no
+ *  ledger state), so a competing branch can be judged before it is ever connected. The signature checks are
+ *  post-quantum and costly, so a caller that scans the same block repeatedly should cache the result; a
+ *  block's bytes never change, so the verified seals never change either. Filter by `height` to pick a
+ *  single checkpoint. */
+std::vector<SealInfo> SealsIn(const CBlock& block);
+
 /** `signature` by the validator key over NameMessage(count, name). Nodes that do not know it ignore it. */
 std::vector<unsigned char> NameRecord(uint32_t count, std::string_view name, std::span<const unsigned char> validator_key,
                                       std::span<const unsigned char> signature);

@@ -20,6 +20,7 @@
 
 #include <boost/test/unit_test.hpp>
 
+#include <algorithm>
 #include <array>
 #include <vector>
 
@@ -646,6 +647,56 @@ BOOST_AUTO_TEST_CASE(validator_names)
     BOOST_CHECK(before.str() == after.str());
 }
 
+// SealsIn reads the validly-signed seals out of a block body, for any checkpoint height, and this is what
+// the Option C recovery test (CompetingFinalProven) counts. It must keep only the seals whose post-quantum
+// signature verifies, report each one's checkpoint height, and ignore everything else in the block.
+BOOST_AUTO_TEST_CASE(seals_in_block_keep_only_valid)
+{
+    const Key a = MakeKey(1), b = MakeKey(2), c = MakeKey(3);
+
+    auto seal_out = [](int h, const uint256& hash, const Key& k, const std::vector<unsigned char>& sig) {
+        return CTxOut{0, RecordOutput(SealRecord(h, hash, k.pub, sig))};
+    };
+
+    CMutableTransaction coinbase; // the seals a block can carry, valid and not
+    coinbase.vin.emplace_back();
+    coinbase.vout = {
+        seal_out(H, BLOCK_A, a, Seal(a, H, BLOCK_A)),            // valid, checkpoint H, block A
+        seal_out(H, BLOCK_B, b, Seal(b, H, BLOCK_B)),            // valid, checkpoint H, block B (a conflict)
+        seal_out(H + CHECKPOINT_INTERVAL, BLOCK_A, c, Seal(c, H + CHECKPOINT_INTERVAL, BLOCK_A)), // valid, later checkpoint
+        seal_out(H, BLOCK_A, c, Seal(c, H, BLOCK_B)),            // signature is over a different block: rejected
+        {0, CScript() << OP_RETURN << std::vector<unsigned char>{'x'}}, // not a seal at all: ignored
+    };
+    CMutableTransaction other; // a second transaction's seal is found too
+    other.vin.emplace_back();
+    other.vout = {seal_out(H, BLOCK_A, c, Seal(c, H, BLOCK_A))}; // valid, checkpoint H, block A
+
+    CBlock block;
+    block.vtx = {MakeTransactionRef(coinbase), MakeTransactionRef(other)};
+
+    const std::vector<SealInfo> seals = SealsIn(block);
+    BOOST_CHECK_EQUAL(seals.size(), 4U); // the four valid ones; the bad signature and the OP_RETURN are gone
+
+    // Count, per checkpoint height, the validly-sealed blocks -- exactly what the recovery test sums.
+    auto found = [&](int h, const uint256& hash, const Key& k) {
+        return std::any_of(seals.begin(), seals.end(), [&](const SealInfo& s) {
+            return s.height == h && s.block_hash == hash &&
+                   std::equal(s.validator_key.begin(), s.validator_key.end(), k.pub.begin(), k.pub.end());
+        });
+    };
+    BOOST_CHECK(found(H, BLOCK_A, a));
+    BOOST_CHECK(found(H, BLOCK_B, b));                       // the conflict is visible
+    BOOST_CHECK(found(H, BLOCK_A, c));
+    BOOST_CHECK(found(H + CHECKPOINT_INTERVAL, BLOCK_A, c)); // and its own height is reported
+    BOOST_CHECK(!found(H, BLOCK_B, c));                      // the forged seal never appears
+
+    // At checkpoint H the branch shows A sealed by {a, c} and B sealed by {b}: the recovery count keys on
+    // height, so a seal for H + CHECKPOINT_INTERVAL is not mixed in.
+    int at_H = 0;
+    for (const SealInfo& s : seals) at_H += (s.height == H);
+    BOOST_CHECK_EQUAL(at_H, 3);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 
 namespace {
@@ -771,7 +822,10 @@ BOOST_AUTO_TEST_CASE(node_seals_and_keeps_final_blocks)
         BOOST_CHECK(ledger->RewardOf(OutputId(COutPoint{stake.GetHash(), 1})) > 0);
     }
 
-    // A chain that leaves out the final block is refused, however it is mined.
+    // Option C (docs/FINALITY.md): a chain that leaves out the final block is no longer refused at header
+    // time -- its header is accepted -- but the node never adopts it unless it proves a conflicting
+    // finalization. A seal-less fork, however it is mined, does not move the active tip away from the
+    // final block.
     CBlockHeader fork;
     {
         LOCK(::cs_main);
@@ -783,8 +837,12 @@ BOOST_AUTO_TEST_CASE(node_seals_and_keeps_final_blocks)
     }
     while (!CheckHeaderProofOfWork(fork, consensus)) ++fork.nNonce;
     BlockValidationState state;
-    BOOST_CHECK(!m_node.chainman->ProcessNewBlockHeaders({{fork}}, /*min_pow_checked=*/true, state));
-    BOOST_CHECK_EQUAL(state.GetRejectReason(), "bad-fork-before-final");
+    BOOST_CHECK(m_node.chainman->ProcessNewBlockHeaders({{fork}}, /*min_pow_checked=*/true, state));
+    {
+        LOCK(::cs_main);
+        BOOST_CHECK_EQUAL(m_node.chainman->ActiveChain().Height(), 552);
+        BOOST_CHECK(m_node.chainman->ActiveChain()[540]->GetBlockHash() == checkpoint);
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()
