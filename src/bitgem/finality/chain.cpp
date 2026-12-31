@@ -255,6 +255,27 @@ std::vector<unsigned char> DoubleSealRecord(int height, std::span<const unsigned
     return r;
 }
 
+std::vector<SealInfo> SealsIn(const CBlock& block)
+{
+    std::vector<SealInfo> seals;
+    for (const auto& tx : block.vtx) {
+        for (const CTxOut& out : tx->vout) {
+            const auto rec = ReadRecord(out.scriptPubKey);
+            if (!rec) continue;
+            Reader r{*rec};
+            if (static_cast<Kind>(r.Num(1)) != Kind::SEAL) continue;
+            const int h = static_cast<int>(r.Num(4));
+            const uint256 hash = r.Hash();
+            const auto key = r.Take(KEY);
+            const auto sig = r.Take(SIG);
+            if (!r.Done()) continue;
+            if (!mldsa44::Verify(sig, SealMessage(h, hash), key)) continue;
+            seals.push_back(SealInfo{h, hash, std::vector<unsigned char>(key.begin(), key.end())});
+        }
+    }
+    return seals;
+}
+
 std::vector<unsigned char> NameRecord(uint32_t count, std::string_view name, std::span<const unsigned char> validator_key,
                                       std::span<const unsigned char> signature)
 {

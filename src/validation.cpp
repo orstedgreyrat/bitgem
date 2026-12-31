@@ -1956,6 +1956,11 @@ struct FinalityStates {
     //! The ledgers of the newest balance lists, by base hash: a replay starts there, so old blocks are not needed.
     std::map<uint256, std::pair<int, gemfinal::Ledger>> lists;
     uint256 tip;
+    //! Verified seals per block hash. Cached because the signature checks in SealsIn are post-quantum and
+    //! costly, while a block's bytes -- hence its verified seals -- never change. Filled only by the Option C
+    //! recovery check (CompetingFinalProven), which may scan the same blocks on every candidate it weighs;
+    //! capped so it cannot grow without bound.
+    std::map<uint256, std::vector<gemfinal::SealInfo>> seals;
 };
 
 FinalityStates g_finality GUARDED_BY(::cs_main);
@@ -2036,6 +2041,97 @@ const gemfinal::Ledger* FinalityAfter(const CBlockIndex* pindex, const node::Blo
     }
     auto it = g_finality.after.find(pindex->GetBlockHash());
     return it == g_finality.after.end() ? nullptr : &it->second.second;
+}
+
+// The verified seals in a block, served from g_finality.seals so the costly post-quantum checks run at most
+// once per block however many candidates the recovery test weighs. A block's bytes never change, so a cached
+// entry is never stale. The cache is capped: once full it is cleared whole (correctness is unaffected -- a
+// miss just recomputes). Returns an empty list if the block body cannot be read.
+const std::vector<gemfinal::SealInfo>& CachedSeals(const CBlockIndex& bi, const ChainstateManager& chainman) EXCLUSIVE_LOCKS_REQUIRED(::cs_main)
+{
+    static const std::vector<gemfinal::SealInfo> none;
+    if (auto it = g_finality.seals.find(bi.GetBlockHash()); it != g_finality.seals.end()) return it->second;
+    CBlock blk;
+    if (!chainman.m_blockman.ReadBlock(blk, bi)) return none;
+    constexpr size_t CAP = 512;
+    if (g_finality.seals.size() >= CAP) g_finality.seals.clear();
+    return g_finality.seals.emplace(bi.GetBlockHash(), gemfinal::SealsIn(blk)).first->second;
+}
+
+// --- Option C: proof of work arbitrates a finality conflict (docs/FINALITY.md) ---
+// A competing branch may override the node's last final block only when it proves a conflicting
+// finalization of the same checkpoint. Judged with the weights that finalized our block (our own ledger
+// as of that checkpoint): it holds when validators holding at least two thirds of the active weight are
+// shown, by valid seals in the branch's blocks, to have sealed a different block there. Our block being
+// final means at least two thirds sealed it; two overlapping two-thirds sets force at least one third to
+// have signed both -- to have equivocated -- so this is reachable only when at least a third of the weight
+// cheats, never by an attacker below that. Only the branch's block bodies are read (the seals), never
+// their undo data, so the branch is judged without being connected.
+bool CompetingFinalProven(const CBlockIndex* branch_tip, const ChainstateManager& chainman) EXCLUSIVE_LOCKS_REQUIRED(::cs_main)
+{
+    const auto it = g_finality.after.find(g_finality.tip);
+    if (it == g_finality.after.end()) return false;
+    const auto last = it->second.second.LastFinal();
+    if (!last) return false;
+    const auto& [final_height, final_hash] = *last;
+    if (!branch_tip || branch_tip->nHeight <= final_height) return false;
+
+    const CBlockIndex* our_final = chainman.m_blockman.LookupBlockIndex(final_hash);
+    if (!our_final || our_final->nHeight != final_height) return false;
+    const Consensus::Params& params = chainman.GetConsensus();
+    const gemfinal::Ledger* lh = FinalityAfter(our_final, chainman.m_blockman, params);
+    if (!lh) return false;
+
+    std::set<gemfinal::Id> active;
+    int64_t active_total = 0;
+    for (const gemfinal::Id& id : lh->Active()) {
+        const gemfinal::Validator* v = lh->GetValidator(id);
+        if (!v || v->removed) continue;
+        active.insert(id);
+        active_total += lh->CountedWeight(id);
+    }
+    if (active_total <= 0) return false;
+
+    std::map<gemfinal::Id, uint256> voted; // each active validator's first conflicting vote
+    const int top = std::min(branch_tip->nHeight, final_height + gemfinal::CHECKPOINT_INTERVAL);
+    for (int h = final_height + 1; h <= top; ++h) {
+        const CBlockIndex* bi = branch_tip->GetAncestor(h);
+        if (!bi || !(bi->nStatus & BLOCK_HAVE_DATA)) continue;
+        for (const gemfinal::SealInfo& s : CachedSeals(*bi, chainman)) {
+            if (s.height != final_height) continue;        // a seal for some other checkpoint
+            if (s.block_hash == final_hash) continue;      // seals our own final block: no conflict
+            const gemfinal::Id id = gemfinal::KeyHash(s.validator_key);
+            if (active.contains(id)) voted.emplace(id, s.block_hash);
+        }
+    }
+
+    std::map<uint256, int64_t> weight;
+    int64_t best = 0;
+    for (const auto& [id, hash] : voted) {
+        const int64_t w = (weight[hash] += lh->CountedWeight(id));
+        if (w > best) best = w;
+    }
+    return best * 3 >= active_total * 2; // the two-thirds test Finalize() uses
+}
+
+// Whether finality lets the node adopt a chain ending at `tip`: it must keep the node's last final block,
+// unless a conflicting finalization is proven (recovery). This is the one place proof of work may override
+// finality; it replaces the former header-time "bad-fork-before-final" rejection.
+bool FinalityAllowsChain(const CBlockIndex* tip, const ChainstateManager& chainman) EXCLUSIVE_LOCKS_REQUIRED(::cs_main)
+{
+    const auto it = g_finality.after.find(g_finality.tip);
+    if (it == g_finality.after.end()) return true;
+    const auto last = it->second.second.LastFinal();
+    if (!last) return true;
+    const auto& [final_height, final_hash] = *last;
+    if (tip->nHeight >= final_height) {
+        const CBlockIndex* a = tip->GetAncestor(final_height);
+        if (a && a->GetBlockHash() == final_hash) return true;
+    } else {
+        const CBlockIndex* fi = chainman.m_blockman.LookupBlockIndex(final_hash);
+        if (fi && fi->GetAncestor(tip->nHeight) == tip) return true;
+    }
+    return CompetingFinalProven(tip, chainman);
 }
 } // namespace
 
@@ -3705,8 +3801,16 @@ CBlockIndex* Chainstate::FindMostWorkChain()
                 break;
             }
         }
-        if (!fInvalidAncestor)
+        if (!fInvalidAncestor) {
+            // Option C (docs/FINALITY.md): do not adopt a chain that leaves out a final block unless it
+            // proves a conflicting finalization. Such a chain is not invalid -- more of its blocks or seals
+            // may still arrive -- so only drop it from the candidates for now and look for the next best.
+            if (!FinalityAllowsChain(pindexNew, m_chainman)) {
+                setBlockIndexCandidates.erase(pindexNew);
+                continue;
+            }
             return pindexNew;
+        }
     } while(true);
 }
 
@@ -4634,22 +4738,11 @@ static bool ContextualCheckBlockHeader(const CBlockHeader& block, BlockValidatio
     if (block.GetBlockTime() <= pindexPrev->GetMedianTimePast())
         return state.Invalid(BlockValidationResult::BLOCK_INVALID_HEADER, "time-too-old", "block's timestamp is too early");
 
-    // A final block is never undone (docs/FINALITY.md): no chain may leave it out.
-    if (auto it = g_finality.after.find(g_finality.tip); it != g_finality.after.end()) {
-        if (const auto last = it->second.second.LastFinal()) {
-            const auto& [final_height, final_hash] = *last;
-            bool on_final_chain;
-            if (nHeight > final_height) {
-                on_final_chain = pindexPrev->GetAncestor(final_height)->GetBlockHash() == final_hash;
-            } else {
-                const CBlockIndex* final_index = chainman.m_blockman.LookupBlockIndex(final_hash);
-                on_final_chain = final_index && final_index->GetAncestor(nHeight)->GetBlockHash() == block.GetHash();
-            }
-            if (!on_final_chain) {
-                return state.Invalid(BlockValidationResult::BLOCK_INVALID_HEADER, "bad-fork-before-final", "the chain leaves out a final block");
-            }
-        }
-    }
+    // Option C (docs/FINALITY.md): finality is no longer enforced here, at header time. A chain that
+    // leaves out a final block is refused when the node would adopt it (FindMostWorkChain, via
+    // FinalityAllowsChain), where its block bodies are present and a conflicting finalization can be
+    // proven. Rejecting the header here would also stop a heavier, legitimately finalized chain from ever
+    // being learned after a network split, which is the one case proof of work must be let in to heal.
 
     // Testnet4 and regtest only: Check timestamp against prev for difficulty-adjustment
     // blocks to prevent timewarp attacks (see https://github.com/bitcoin/bitcoin/pull/15482).
